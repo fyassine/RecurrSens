@@ -9,6 +9,7 @@ Models:
 - AudioFile: Audio recordings linked to a patient, session, exercise, and phase.
 - Exercise: Voice exercise configuration (vowels, phrases) used for recordings.
 """
+
 import secrets
 import uuid
 from datetime import timedelta
@@ -87,10 +88,15 @@ class LoginHistory(models.Model):
         verbose_name='Benutzer',
     )
     ip_address = models.GenericIPAddressField(
-        null=True, blank=True, verbose_name='IP-Adresse',
+        null=True,
+        blank=True,
+        verbose_name='IP-Adresse',
     )
     user_agent = models.CharField(
-        max_length=500, blank=True, default='', verbose_name='User-Agent',
+        max_length=500,
+        blank=True,
+        default='',
+        verbose_name='User-Agent',
     )
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='Zeitpunkt')
 
@@ -108,18 +114,21 @@ class Exercise(models.Model):
     Voice exercise configuration.
     Defines the exercises patients must perform for audio recording.
     """
+
     exercise_id = models.CharField(
-        max_length=50, unique=True,
-        help_text='Unique exercise identifier, e.g. "a_n", "i_h", "phrase"'
+        max_length=50,
+        unique=True,
+        help_text='Unique exercise identifier, e.g. "a_n", "i_h", "phrase"',
     )
     title = models.CharField(max_length=100, help_text='Display title, e.g. "Vokal A"')
     description = models.TextField(help_text='Instructions for the patient')
     example_audio_url = models.CharField(
-        max_length=500, blank=True, default='',
-        help_text='Path to example audio file'
+        max_length=500, blank=True, default='', help_text='Path to example audio file'
     )
     order = models.PositiveIntegerField(default=0, help_text='Display order')
-    is_active = models.BooleanField(default=True, help_text='Whether this exercise is currently in use')
+    is_active = models.BooleanField(
+        default=True, help_text='Whether this exercise is currently in use'
+    )
 
     class Meta:
         ordering = ['order']
@@ -160,17 +169,21 @@ class Patient(models.Model):
 
     # Pseudonym assigned by the clinic (no real patient identity stored here)
     patient_id = models.CharField(
-        max_length=100, unique=True,
+        max_length=100,
+        unique=True,
         verbose_name='Pseudonym',
-        help_text='Pseudonym des Patienten (kein echter Name)'
+        help_text='Pseudonym des Patienten (kein echter Name)',
     )
 
     # Fallback access path (manual entry) for when QR scanning fails.
     # Not a secret on its own — same access level as the UUID token, just easier to type.
-    access_code = models.CharField(
-        max_length=ACCESS_CODE_LENGTH, unique=True, null=True, editable=False,
+    access_code = models.CharField(  # noqa: DJ001
+        max_length=ACCESS_CODE_LENGTH,
+        unique=True,
+        null=True, 
+        editable=False,
         verbose_name='Zugangscode',
-        help_text='Alternativer Zugangscode, falls der QR-Code-Scan fehlschlägt'
+        help_text='Alternativer Zugangscode, falls der QR-Code-Scan fehlschlägt',
     )
 
     # Center assignment (null = legacy patient with no center restriction)
@@ -185,62 +198,51 @@ class Patient(models.Model):
 
     # Workflow
     status = models.CharField(
-        max_length=20, choices=Status.choices, default=Status.NEW,
-        verbose_name='Status'
+        max_length=20, choices=Status.choices, default=Status.NEW, verbose_name='Status'
     )
 
     # Operation dates
-    pre_op_date = models.DateTimeField(
-        null=True, blank=True,
-        verbose_name='Prä-OP Datum'
-    )
-    post_op_date = models.DateTimeField(
-        null=True, blank=True,
-        verbose_name='Post-OP Datum'
-    )
+    pre_op_date = models.DateTimeField(null=True, blank=True, verbose_name='Prä-OP Datum')
+    post_op_date = models.DateTimeField(null=True, blank=True, verbose_name='Post-OP Datum')
 
     # --- Pre-Op AI Results ---
     prediction_pre = models.CharField(
-        max_length=10, choices=PredictionStatus.choices, default=PredictionStatus.TODO,
-        verbose_name='KI-Vorhersage (Prä-OP)'
+        max_length=10,
+        choices=PredictionStatus.choices,
+        default=PredictionStatus.TODO,
+        verbose_name='KI-Vorhersage (Prä-OP)',
     )
     ai_percentage_rp_pre = models.FloatField(
-        null=True, blank=True,
-        verbose_name='KI Wahrscheinlichkeit Prä-OP (%)'
+        null=True, blank=True, verbose_name='KI Wahrscheinlichkeit Prä-OP (%)'
     )
     gradcam_prediction_pre = models.CharField(
-        max_length=20, blank=True, default='',
-        verbose_name='GradCAM Vorhersage (Prä-OP)'
+        max_length=20, blank=True, default='', verbose_name='GradCAM Vorhersage (Prä-OP)'
     )
     gradcam_percentage_pre = models.FloatField(
-        null=True, blank=True,
-        verbose_name='GradCAM Wahrscheinlichkeit Prä-OP (%)'
+        null=True, blank=True, verbose_name='GradCAM Wahrscheinlichkeit Prä-OP (%)'
     )
     ai_reasoning_pre = models.TextField(
-        blank=True, default='',
-        verbose_name='KI-Begründung (Prä-OP)'
+        blank=True, default='', verbose_name='KI-Begründung (Prä-OP)'
     )
 
     # --- Post-Op AI Results ---
     prediction_post = models.CharField(
-        max_length=10, choices=PredictionStatus.choices, default=PredictionStatus.TODO,
-        verbose_name='KI-Vorhersage (Post-OP)'
+        max_length=10,
+        choices=PredictionStatus.choices,
+        default=PredictionStatus.TODO,
+        verbose_name='KI-Vorhersage (Post-OP)',
     )
     ai_percentage_rp_post = models.FloatField(
-        null=True, blank=True,
-        verbose_name='KI Wahrscheinlichkeit Post-OP (%)'
+        null=True, blank=True, verbose_name='KI Wahrscheinlichkeit Post-OP (%)'
     )
     gradcam_prediction_post = models.CharField(
-        max_length=20, blank=True, default='',
-        verbose_name='GradCAM Vorhersage (Post-OP)'
+        max_length=20, blank=True, default='', verbose_name='GradCAM Vorhersage (Post-OP)'
     )
     gradcam_percentage_post = models.FloatField(
-        null=True, blank=True,
-        verbose_name='GradCAM Wahrscheinlichkeit Post-OP (%)'
+        null=True, blank=True, verbose_name='GradCAM Wahrscheinlichkeit Post-OP (%)'
     )
     ai_reasoning_post = models.TextField(
-        blank=True, default='',
-        verbose_name='KI-Begründung (Post-OP)'
+        blank=True, default='', verbose_name='KI-Begründung (Post-OP)'
     )
 
     # Timestamps
@@ -249,27 +251,29 @@ class Patient(models.Model):
 
     # Data retention
     expires_at = models.DateTimeField(
-        verbose_name='Läuft ab am',
-        help_text='Datum, ab dem der Datensatz gelöscht werden soll'
+        verbose_name='Läuft ab am', help_text='Datum, ab dem der Datensatz gelöscht werden soll'
     )
     notification_sent_at = models.DateTimeField(
-        null=True, blank=True,
+        null=True,
+        blank=True,
         verbose_name='Benachrichtigung gesendet am',
-        help_text='Zeitpunkt, zu dem die Ablauf-Benachrichtigung versendet wurde'
+        help_text='Zeitpunkt, zu dem die Ablauf-Benachrichtigung versendet wurde',
     )
 
     # Soft delete
     deleted_at = models.DateTimeField(
-        null=True, blank=True,
+        null=True,
+        blank=True,
         verbose_name='Gelöscht am',
-        help_text='Zeitpunkt der Soft-Löschung (Audiodaten entfernt, Metadaten bleiben)'
+        help_text='Zeitpunkt der Soft-Löschung (Audiodaten entfernt, Metadaten bleiben)',
     )
 
     # Download tracking (used as deletion gate)
     last_exported_at = models.DateTimeField(
-        null=True, blank=True,
+        null=True,
+        blank=True,
         verbose_name='Zuletzt exportiert am',
-        help_text='Zeitpunkt des letzten ZIP-Exports; Pflichtbedingung für automatische Löschung'
+        help_text='Zeitpunkt des letzten ZIP-Exports; Pflichtbedingung für automatische Löschung',
     )
 
     class Meta:
@@ -328,17 +332,26 @@ class Patient(models.Model):
         """
         timestamps = [self.updated_at]
 
-        if hasattr(self, '_prefetched_objects_cache') and 'audio_files' in self._prefetched_objects_cache:
+        if (
+            hasattr(self, '_prefetched_objects_cache')
+            and 'audio_files' in self._prefetched_objects_cache
+        ):
             timestamps.extend(af.created_at for af in self.audio_files.all())
         else:
             timestamps.extend(self.audio_files.values_list('created_at', flat=True))
 
-        if hasattr(self, '_prefetched_objects_cache') and 'feedback_entries' in self._prefetched_objects_cache:
+        if (
+            hasattr(self, '_prefetched_objects_cache')
+            and 'feedback_entries' in self._prefetched_objects_cache
+        ):
             timestamps.extend(fe.updated_at for fe in self.feedback_entries.all())
         else:
             timestamps.extend(self.feedback_entries.values_list('updated_at', flat=True))
 
-        if hasattr(self, '_prefetched_objects_cache') and 'exercise_skips' in self._prefetched_objects_cache:
+        if (
+            hasattr(self, '_prefetched_objects_cache')
+            and 'exercise_skips' in self._prefetched_objects_cache
+        ):
             timestamps.extend(es.created_at for es in self.exercise_skips.all())
         else:
             timestamps.extend(self.exercise_skips.values_list('created_at', flat=True))
@@ -360,20 +373,17 @@ class RecordingSession(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     patient = models.ForeignKey(
-        Patient, on_delete=models.CASCADE, related_name='sessions',
-        verbose_name='Patient'
+        Patient, on_delete=models.CASCADE, related_name='sessions', verbose_name='Patient'
     )
-    phase = models.CharField(
-        max_length=10, choices=Phase.choices,
-        verbose_name='Phase'
-    )
+    phase = models.CharField(max_length=10, choices=Phase.choices, verbose_name='Phase')
     session_number = models.PositiveIntegerField(
         verbose_name='Sitzungsnummer',
-        help_text='Sequential number per patient and phase (1, 2, 3, …)'
+        help_text='Sequential number per patient and phase (1, 2, 3, …)',
     )
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='Erstellt am')
     visit_date = models.DateTimeField(
-        null=True, blank=True,
+        null=True,
+        blank=True,
         verbose_name='Besuchsdatum',
         help_text=(
             'Datum dieses Aufnahmetermins (für Follow-up-Sitzungen; '
@@ -389,8 +399,7 @@ class RecordingSession(models.Model):
 
     def __str__(self):
         return (
-            f'{self.get_phase_display()} Sitzung {self.session_number} '
-            f'({self.patient.patient_id})'
+            f'{self.get_phase_display()} Sitzung {self.session_number} ({self.patient.patient_id})'
         )
 
 
@@ -406,27 +415,24 @@ class AudioFile(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     patient = models.ForeignKey(
-        Patient, on_delete=models.CASCADE, related_name='audio_files',
-        verbose_name='Patient'
+        Patient, on_delete=models.CASCADE, related_name='audio_files', verbose_name='Patient'
     )
     session = models.ForeignKey(
-        RecordingSession, on_delete=models.CASCADE, related_name='audio_files',
+        RecordingSession,
+        on_delete=models.CASCADE,
+        related_name='audio_files',
         verbose_name='Aufnahmesitzung',
-        null=True, blank=True,
+        null=True,
+        blank=True,
     )
     exercise_id = models.CharField(
-        max_length=50,
-        verbose_name='Übungs-ID',
-        help_text='References Exercise.exercise_id'
+        max_length=50, verbose_name='Übungs-ID', help_text='References Exercise.exercise_id'
     )
     phase = models.CharField(
-        max_length=10, choices=Phase.choices, default=Phase.PRE_OP,
-        verbose_name='Phase'
+        max_length=10, choices=Phase.choices, default=Phase.PRE_OP, verbose_name='Phase'
     )
     storage_key = models.CharField(
-        max_length=500,
-        verbose_name='Speicher-Schlüssel',
-        help_text='S3/MinIO object key'
+        max_length=500, verbose_name='Speicher-Schlüssel', help_text='S3/MinIO object key'
     )
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='Erstellt am')
 
@@ -444,17 +450,16 @@ class PatientFeedback(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     patient = models.ForeignKey(
-        Patient, on_delete=models.CASCADE, related_name='feedback_entries',
-        verbose_name='Patient'
+        Patient, on_delete=models.CASCADE, related_name='feedback_entries', verbose_name='Patient'
     )
     phase = models.CharField(
-        max_length=10, choices=RecordingSession.Phase.choices,
-        verbose_name='Phase'
+        max_length=10, choices=RecordingSession.Phase.choices, verbose_name='Phase'
     )
     rating = models.PositiveSmallIntegerField(
-        null=True, blank=True,
+        null=True,
+        blank=True,
         validators=[MinValueValidator(1), MaxValueValidator(5)],
-        verbose_name='Bewertung (1-5)'
+        verbose_name='Bewertung (1-5)',
     )
     comment = models.TextField(blank=True, default='', verbose_name='Kommentar')
     skipped = models.BooleanField(default=False, verbose_name='Übersprungen')
@@ -476,23 +481,24 @@ class ExerciseSkip(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     patient = models.ForeignKey(
-        Patient, on_delete=models.CASCADE, related_name='exercise_skips',
-        verbose_name='Patient'
+        Patient, on_delete=models.CASCADE, related_name='exercise_skips', verbose_name='Patient'
     )
     session = models.ForeignKey(
-        RecordingSession, null=True, blank=True,
-        on_delete=models.SET_NULL, related_name='exercise_skips',
+        RecordingSession,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='exercise_skips',
         verbose_name='Sitzung',
     )
     phase = models.CharField(
-        max_length=10, choices=RecordingSession.Phase.choices,
+        max_length=10,
+        choices=RecordingSession.Phase.choices,
         verbose_name='Phase',
-        help_text='Kept for backward compat and admin display; uniqueness enforced via session.'
+        help_text='Kept for backward compat and admin display; uniqueness enforced via session.',
     )
     exercise_id = models.CharField(
-        max_length=50,
-        verbose_name='Übungs-ID',
-        help_text='References Exercise.exercise_id'
+        max_length=50, verbose_name='Übungs-ID', help_text='References Exercise.exercise_id'
     )
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='Erstellt am')
 
@@ -503,10 +509,7 @@ class ExerciseSkip(models.Model):
         verbose_name_plural = 'Übungen übersprungen'
 
     def __str__(self):
-        return (
-            f'{self.get_phase_display()} - {self.exercise_id} '
-            f'({self.patient.patient_id})'
-        )
+        return f'{self.get_phase_display()} - {self.exercise_id} ({self.patient.patient_id})'
 
 
 class PatientAuditLog(models.Model):
@@ -602,4 +605,3 @@ class PatientAuditLog(models.Model):
 
     def __str__(self):
         return f'{self.get_event_type_display()} — {self.patient.patient_id} @ {self.created_at:%Y-%m-%d %H:%M}'
-
