@@ -1,0 +1,328 @@
+\documentclass[11pt,a4paper]{article}
+
+% ── Packages ──────────────────────────────────────────────────────────────
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage{geometry}
+\geometry{margin=2cm}
+\usepackage{hyperref}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=blue!60!black,
+}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[htt]{hyphenat}
+\usepackage{etoolbox}
+\AtBeginEnvironment{longtable}{\small}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{gray!8},
+  frame=single,
+  rulecolor=\color{gray!40},
+  breaklines=true,
+  showstringspaces=false,
+  columns=fullflexible,
+}
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash\hspace{0pt}}p{#1}}
+\newcommand{\verify}{\textcolor{orange!80!black}{\textbf{[verify]}}}
+\newcommand{\known}{\textcolor{green!45!black}{\textbf{[known]}}}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.15}
+
+\title{%
+  \textbf{RecurrSens}\\[0.4em]
+  \Large Raw Audio Capture in the Browser\\[0.2em]
+  \large Research brief for a deep-research run
+}
+\author{}
+\date{\today}
+
+\begin{document}
+\sloppy
+\maketitle
+
+\noindent\textbf{Purpose.} This brief defines what a deep-research run must find out so that RecurrSens can record
+\emph{unprocessed} voice audio on every phone and computer its patients use. It lists every processing stage that can
+remove voice biomarkers, the browsers and devices to cover, the research questions (each with a concrete example task),
+and the exact format the answer should come back in.
+
+\noindent\textbf{Markers.} \known{} = confirmed in this repository or by a primary source.
+\verify{} = preliminary claim from secondary sources or memory; the research run must confirm or correct it with a
+primary source (spec, browser source code, bug tracker, OS documentation) and a date.
+
+\tableofcontents
+
+% ══════════════════════════════════════════════════════════════════════════
+\section{Context}
+
+\begin{longtable}{L{3.3cm}L{13.0cm}}
+\toprule
+\textbf{Item} & \textbf{Current state} \\
+\midrule
+\endhead
+Clinical goal & Detect recurrent laryngeal nerve paresis (vocal fold paresis) from voice recordings made by patients at home,
+pre-op and post-op. \\
+What is recorded \known{} & 15 exercises: vowels I, A, U each at high, normal, low pitch and a low--high--low glide
+(\texttt{i\_h}, \texttt{i\_n}, \texttt{i\_l}, \texttt{i\_lhl}, \dots), the vowel sequence \texttt{iau}, a sentence
+(\texttt{phrase}) and a song (\texttt{happy\_birthday}). Minimum length 2\,s (6\,s for the song). \\
+Biomarkers at risk & F0 and F0 range, jitter, shimmer, harmonics-to-noise ratio (HNR), cepstral peak prominence (CPP/CPPS),
+spectral tilt, aspiration/glottal-band noise, voice breaks, phonation onset/offset, maximum phonation time. Paretic voices are
+typically breathy and quiet, which is exactly what voice-call processing removes or ``repairs''. \\
+Capture today \known{} & \texttt{getUserMedia(\{audio: true\})} in \texttt{Landing\allowbreak{}Screen.\allowbreak{}tsx} and \texttt{Audio\allowbreak{}Recorder.\allowbreak{}tsx},
+so the browser defaults apply (echo cancellation, noise suppression and AGC usually \emph{on}). Encoded with
+\texttt{MediaRecorder} as WebM/Opus, or MP4 (AAC) when WebM is unsupported. Uploaded to Garage (S3). \\
+Quality gate \known{} & Client-side only: RMS of the whole clip must lie between $-30$ and $-6$\,dBFS
+(\texttt{use\allowbreak{}Exercise\allowbreak{}Session.\allowbreak{}ts}, \texttt{LiveDemo.tsx}). Silence is not excluded, so short clips with pauses are rejected
+as ``too quiet'' (reported on an iPhone on staging). \\
+Device metadata \known{} & Each recording stores \texttt{track.\allowbreak{}get\allowbreak{}Settings()} values
+(\texttt{echo\_cancellation}, \texttt{auto\_gain\_control}, \texttt{noise\_suppression}, sample rate, channel count),
+MIME type and user agent (\texttt{frontend/src/utils/device\allowbreak{}Info.\allowbreak{}ts}). A missing field means ``not reported'', not ``off''. \\
+How patients open the app & QR code or link \(\rightarrow\) \texttt{/p/\{token\}}. The link may open in the default browser
+or in an in-app browser/WebView of the QR scanner or messenger. \\
+\bottomrule
+\end{longtable}
+
+% ══════════════════════════════════════════════════════════════════════════
+\section{Processing stages that can remove biomarkers}
+
+Every stage between the membrane and the stored file. The research run must establish, per platform, whether the web app can
+switch the stage off, detect it, or only warn about it.
+
+{\footnotesize\begin{longtable}{L{2.3cm}L{1.7cm}L{3.9cm}L{3.4cm}L{4.2cm}}
+\toprule
+\textbf{Stage} & \textbf{Layer} & \textbf{Effect on biomarkers} & \textbf{Web control} & \textbf{Example task for the research run} \\
+\midrule
+\endhead
+Automatic gain control (AGC) & Browser (WebRTC APM), OS, hardware & Compresses amplitude: shimmer and intensity contour
+flattened, quiet paretic voices boosted, noise floor raised, onsets/offsets distorted. & \texttt{auto\allowbreak{}Gain\allowbreak{}Control:\allowbreak{} false}
+\verify{} & ``Does \texttt{auto\allowbreak{}Gain\allowbreak{}Control:\allowbreak{}false} on Chrome 13x/Android 14 (Pixel 8) also disable the OS/HAL AGC, or only
+Chrome's own AGC?'' \\
+Noise suppression (NS) & Browser, OS, hardware & Removes turbulent/aspiration noise: HNR and CPP inflated, breathiness hidden,
+low-level phonation gated to silence. & \texttt{noise\allowbreak{}Suppression:\allowbreak{} false} \verify{} & ``Is \texttt{noise\allowbreak{}Suppression}
+listed in \texttt{get\allowbreak{}Supported\allowbreak{}Constraints()} on Safari 18/iOS 18? Cite the WebKit source or bug.'' \\
+Echo cancellation (AEC) & Browser, OS & Non-linear residual-echo suppression attenuates or gates low-level voice; on Apple
+platforms it may select the voice-processing audio unit, which bundles AGC/NS. & \texttt{echo\allowbreak{}Cancellation:\allowbreak{} false}
+\known{} (Safari supports it) & ``On iOS, does \texttt{echo\allowbreak{}Cancellation:\allowbreak{}false} make WebKit use RemoteIO instead of
+VoiceProcessingIO, and does that also remove OS-level AGC/NS?'' \\
+Voice isolation / ML enhancement & Browser (new constraint), OS mic modes & Removes everything that is not ``clean speech'':
+breathiness, roughness, diplophonia can be reshaped. & \texttt{voiceIsolation} constraint \verify{}; OS mic mode not
+settable by pages \verify{} & ``Which browsers ship the \texttt{voiceIsolation} constraint, and does the iOS/macOS
+Control-Centre mic mode (Standard/Voice Isolation/Wide Spectrum) apply to Safari pages?'' \\
+High-pass filter & Browser APM, OS, hardware & Attenuates low F0 (male low-pitch exercises \texttt{a\_l}, \texttt{u\_l} can
+reach $<$\,90\,Hz); alters spectral tilt. & Possibly tied to \texttt{echo\allowbreak{}Cancellation} \verify{} & ``Does Chromium's audio
+processing still apply its high-pass filter when all three constraints are false? Cite the code path.'' \\
+Transient / typing suppression & Browser APM & Can clip onsets and glottal attacks. & Legacy \texttt{goog*} constraints,
+probably removed \verify{} & ``List every \texttt{goog*} audio constraint and the Chrome version that removed it.'' \\
+Beamforming, multi-mic fusion & Hardware/OS (phones, laptops) & Changes spectrum and noise floor with head position; may
+suppress off-axis breath noise. & None \verify{} & ``Can a page choose the bottom/front mic or a raw mic on iPhone or
+Android?'' \\
+OEM effects & Android OEM, Windows APOs (Realtek, Dolby, Waves, Intel SST) & Extra NS/AGC/EQ invisible to the browser. &
+None; maybe detectable \verify{} & ``Does Chrome on Windows open the device in raw/communications mode? Can a page tell
+if Windows `Audio enhancements' are on?'' \\
+Bluetooth headset (HFP) & Hardware/OS & Narrowband 8/16\,kHz plus heavy headset DSP; destroys HNR/CPP above 4--8\,kHz. &
+Detect via \texttt{sampleRate}/label \verify{}; choose \texttt{deviceId} & ``What \texttt{get\allowbreak{}Settings().\allowbreak{}sample\allowbreak{}Rate} and
+label do AirPods/Galaxy Buds report in HFP mode on iOS and Android?'' \\
+Resampling & Browser, Web Audio & 44.1\,$\leftrightarrow$\,48\,kHz conversion, anti-alias filtering; minor for jitter, small
+effect on high-band noise. & \texttt{sampleRate}, \texttt{AudioContext} option \texttt{sampleRate} \verify{} & ``Which sample rates
+are actually delivered per platform when 48\,kHz is requested?'' \\
+Lossy codec & Encoder & Opus/AAC quantise noise and harmonics; known to bias jitter, shimmer, HNR at low
+bitrates. & \texttt{mimeType}, \texttt{audio\allowbreak{}Bits\allowbreak{}Per\allowbreak{}Second}, \texttt{audio\allowbreak{}Bitrate\allowbreak{}Mode}; or PCM via AudioWorklet \verify{} &
+``Default and maximum Opus/AAC bitrate per browser; is \texttt{audio/webm; codecs=pcm} supported anywhere? Literature on
+codec effects on jitter/shimmer/HNR/CPP.'' \\
+Channel handling & Browser & Downmix or duplicated stereo; Safari 26/macOS reportedly returns stereo when AEC is off.
+\verify{} & \texttt{channelCount: 1} & ``Does \texttt{channelCount:1} hold on Safari when \texttt{echo\allowbreak{}Cancellation:\allowbreak{}false}?'' \\
+System ducking / other apps & OS & Volume ducking or interruptions during capture. & None & ``Does an active call or
+music app change capture gain on iOS/Android during a web recording?'' \\
+\bottomrule
+\end{longtable}}
+
+% ══════════════════════════════════════════════════════════════════════════
+\section{Web controls to investigate}
+
+Planned request (to be confirmed by the research run). All values are requested as plain values, not \texttt{exact}, so an
+unsupported constraint is ignored rather than failing the request; the applied values are then read back with
+\texttt{getSettings()} and stored.
+
+\begin{lstlisting}
+navigator.mediaDevices.getUserMedia({
+  audio: {
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
+    voiceIsolation: false,        // only where supported
+    channelCount: 1,
+    sampleRate: 48000,
+    sampleSize: 16,
+  },
+});
+\end{lstlisting}
+
+\begin{longtable}{L{3.2cm}L{2.0cm}L{4.8cm}L{5.8cm}}
+\toprule
+\textbf{Control} & \textbf{Raw value} & \textbf{Preliminary support} & \textbf{Example task} \\
+\midrule
+\endhead
+\texttt{echo\allowbreak{}Cancellation} & \texttt{false} & Chrome, Edge, Firefox, Safari \known{}. Spec may now allow
+\texttt{"all"}/\texttt{"remote-only"} values \verify{}. & ``Confirm support and default per browser; does
+\texttt{false} change other processing on that platform?'' \\
+\texttt{autoGainControl} & \texttt{false} & Chrome, Firefox; Safari not implemented (WebKit bug 204444) \verify{}. &
+``Current status of WebKit bug 204444; any Safari version that honours it?'' \\
+\texttt{noise\allowbreak{}Suppression} & \texttt{false} & Chrome, Firefox; Safari listed as unsupported \verify{}. & ``Safari
+status; does Safari apply NS anyway when AEC is on?'' \\
+\texttt{voiceIsolation} & \texttt{false} & Spec addition; shipping status unknown \verify{}. & ``Which browser/version
+supports it, and what is the default?'' \\
+\texttt{channelCount}, \texttt{sampleRate}, \texttt{sampleSize} & 1, 48000, 16 or 24 & Partly honoured; often fixed by the
+device \verify{}. & ``What is actually delivered on iPhone, Pixel, Galaxy, Windows laptop, MacBook?'' \\
+\texttt{deviceId} / labels & built-in or wired mic & Labels visible after permission \known{}. & ``Reliable label patterns
+to recognise Bluetooth HFP and virtual devices (Teams, Krisp, NVIDIA Broadcast).'' \\
+\texttt{MediaRecorder} options & lossless or high bitrate & Chrome WebM/Opus, Safari MP4/AAC \known{}; PCM unknown
+\verify{}. & ``Best lossless or near-lossless route per browser; cost of WAV upload for a 2--10\,s clip.'' \\
+AudioWorklet PCM capture & 32-bit float \(\rightarrow\) WAV & Supported in current browsers \verify{}. & ``Does
+capture via \texttt{AudioContext} add processing or resampling on iOS? Battery/memory limits on low-end Android.'' \\
+Legacy \texttt{goog*} & -- & Removed from Chrome \verify{}. & ``Confirm removal; no need to send them.'' \\
+\bottomrule
+\end{longtable}
+
+% ══════════════════════════════════════════════════════════════════════════
+\section{Target browsers and devices}
+
+iOS rule \known{}: every browser on iOS/iPadOS (Safari, Chrome, Firefox, Edge, in-app browsers) uses WebKit, so iPhone
+behaviour is decided by WebKit and iOS, not by the browser brand. The EU alternative-engine option on iOS 17.4+ is not
+expected to be in use by patients \verify{}.
+
+\begin{longtable}{L{0.9cm}L{3.0cm}L{3.0cm}L{1.9cm}L{6.7cm}}
+\toprule
+\textbf{Tier} & \textbf{Platform} & \textbf{Browsers} & \textbf{Engine} & \textbf{Test devices / example task} \\
+\midrule
+\endhead
+1 & iPhone, iOS 17, 18, 26 & Safari, Chrome iOS & WebKit & iPhone SE (2nd/3rd gen), iPhone 12--16. Task: ``Which of
+AEC/NS/AGC can be disabled on iOS 18 and 26, and what does \texttt{getSettings()} report?'' \\
+1 & Android 12--15 phones & Chrome & Blink & Samsung Galaxy A-series and S-series, Google Pixel. Task: ``Does Samsung add
+OEM NS/AGC on top of Chrome when all constraints are false?'' \\
+2 & Android & Samsung Internet & Blink (own build) & Galaxy A-series. Task: ``Does Samsung Internet honour the same
+constraints as Chrome of the same Chromium version?'' \\
+2 & iPad, iPadOS 17+ & Safari & WebKit & Task: ``Any difference from iPhone (mic array, mic modes)?'' \\
+2 & Windows 10/11 laptop & Chrome, Edge & Blink & Internal mic array, wired headset, USB headset. Task: ``Do Realtek/Dolby
+APOs process audio when Chrome requests raw constraints?'' \\
+2 & macOS 14+ & Safari, Chrome & WebKit, Blink & MacBook internal mic. Task: ``Does macOS mic mode (Voice Isolation)
+apply to Chrome and Safari pages?'' \\
+3 & Desktop and Android & Firefox & Gecko & Task: ``Confirm the three constraints and default values.'' \\
+3 & Android & In-app browsers / WebView (QR scanners, WhatsApp, Gmail) & Android WebView & Task: ``Is \texttt{getUserMedia}
+available, and are constraints honoured, in Android WebView and in WKWebView on iOS?'' \\
+3 & Any & Bluetooth headsets (AirPods, Galaxy Buds) & -- & Task: ``Detect HFP mode from the page and tell the patient to
+use the phone's own mic.'' \\
+\bottomrule
+\end{longtable}
+
+\noindent\textbf{Weighting input.} Tier weights should be set from real usage. The production database already holds
+browser, OS, device type and DSP settings per recording (\texttt{AudioFile.device\_info}); an aggregate count by
+\texttt{parsed.os}, \texttt{parsed.browser}, \texttt{parsed.device\_type} and the three DSP flags should be attached to the
+research run. (Not yet extracted.)
+
+% ══════════════════════════════════════════════════════════════════════════
+\section{Research questions}
+
+\begin{longtable}{L{0.9cm}L{6.1cm}L{9.0cm}}
+\toprule
+\textbf{\#} & \textbf{Question} & \textbf{Concrete example task} \\
+\midrule
+\endhead
+RQ1 & Support matrix: which DSP controls can be disabled per browser, version and OS? & Fill the table in
+Section~\ref{sec:format} for Safari iOS 18, Chrome Android 14 on a Galaxy S23, Chrome Windows 11, Safari macOS 15, Firefox
+13x. \\
+RQ2 & Does \texttt{getSettings()} report the truth? & ``On iOS 18, \texttt{getSettings()} omits \texttt{autoGainControl}.
+Is AGC then on, off or unknown? Cite WebKit source.'' \\
+RQ3 & Apple voice-processing unit: what is coupled to AEC? & ``Show from WebKit's CoreAudio capture code which audio unit
+is used with and without AEC, and which processing that unit applies.'' \\
+RQ4 & Android capture path: which audio source/input preset does Chrome use? & ``With all constraints false, does Chrome
+open AAudio with \texttt{VOICE\_COMMUNICATION}, \texttt{VOICE\_RECOGNITION} or \texttt{UNPROCESSED}? Cite Chromium code.'' \\
+RQ5 & OS-level processing pages cannot switch off (iOS/macOS mic modes, Windows APOs, OEM effects) and whether it is
+detectable. & ``If a patient has Voice Isolation enabled in Control Centre, does a Safari recording change, and can the page
+detect it?'' \\
+RQ6 & Lossless or near-lossless capture per browser. & ``Compare: MediaRecorder Opus at 128\,kb/s vs AAC 256\,kb/s vs
+AudioWorklet PCM WAV, for a 4\,s vowel: file size, upload time on 4G, support on iOS 17.'' \\
+RQ7 & Effect of each stage on the target biomarkers (literature). & ``Find studies (2015--2026) that measured jitter,
+shimmer, HNR and CPP from smartphones with and without NS/AGC, or with lossy codecs; report effect sizes.'' \\
+RQ8 & Bluetooth and virtual devices: detection and handling. & ``Give label regexes and sample-rate rules that identify
+HFP headsets and virtual mics on iOS, Android, Windows, macOS.'' \\
+RQ9 & Level and quality gating for clinical voice capture. & ``Compare whole-clip RMS, ITU-T P.56 active speech level and
+BS.1770 gated loudness for a 2\,s sustained vowel; recommend thresholds, SNR minimum and clipping rule with sources.'' \\
+RQ10 & In-app browsers and WebViews opened from QR codes. & ``Which common Android QR scanners open links in a WebView, and
+does \texttt{getUserMedia} with these constraints work there?'' \\
+RQ11 & Residual-processing detection at runtime. & ``Design a client-side check that flags NS (digital-silence gaps) or AGC
+(gain ramps after onset) in a recorded clip.'' \\
+RQ12 & Device frequency response and level calibration. & ``Is a per-device correction or a calibration step (fixed mouth--mic
+distance, reference tone) needed for CPP/spectral tilt to be comparable across phones?'' \\
+\bottomrule
+\end{longtable}
+
+% ══════════════════════════════════════════════════════════════════════════
+\section{Bench test planned on our side}
+
+The research result will be checked with a bench test before any policy decision.
+
+\begin{longtable}{L{3.2cm}L{13.1cm}}
+\toprule
+\textbf{Step} & \textbf{Example} \\
+\midrule
+\endhead
+Reference signals & Loudspeaker at 30\,cm plays a synthetic vowel with known F0, jitter, shimmer and HNR, a breathy vowel at
+low level, pink noise and a sine sweep. \\
+Configurations & For each tier-1/2 device: browser defaults vs all-DSP-off; Opus/AAC vs PCM WAV; built-in mic vs wired vs
+Bluetooth. \\
+Measurements & Praat/Parselmouth: F0, jitter (local), shimmer (local), HNR, CPPS; spectral tilt; noise floor between
+phonations; frequency response from the sweep. \\
+Logged with each clip & Requested constraints, \texttt{get\allowbreak{}Supported\allowbreak{}Constraints()}, \texttt{getSettings()}, MIME type, bitrate,
+user agent. \\
+Pass criterion & Biomarker deviation from the reference within a tolerance to be defined with the clinical team. \\
+\bottomrule
+\end{longtable}
+
+% ══════════════════════════════════════════════════════════════════════════
+\section{Expected format of the research result}
+\label{sec:format}
+
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+\item \textbf{Support matrix}, one row per (platform, OS version, browser, browser version):
+\texttt{echo\allowbreak{}Cancellation}, \texttt{noise\allowbreak{}Suppression}, \texttt{autoGainControl}, \texttt{voiceIsolation},
+\texttt{channelCount}, \texttt{sampleRate} -- each as \emph{supported / ignored / unknown}, default value, whether
+\texttt{false} is effective, what \texttt{getSettings()} reports, plus processing outside the browser's control.
+Every cell needs a primary source link and its date, and a confidence (high/medium/low).
+\item \textbf{Capture-path recommendation} per platform: constraints to send, recorder or AudioWorklet, container,
+codec and bitrate.
+\item \textbf{Literature table} for RQ7 and RQ9: citation, sample, devices, processing compared, biomarkers, effect size.
+\item \textbf{Detection rules} for Bluetooth, virtual devices and residual processing (RQ8, RQ11).
+\item \textbf{Open risks}: anything that cannot be controlled from a web page, with the suggested patient instruction
+or warning.
+\end{enumerate}
+
+% ══════════════════════════════════════════════════════════════════════════
+\section{Decisions that follow the research}
+
+\begin{longtable}{L{4.8cm}L{11.5cm}}
+\toprule
+\textbf{Decision} & \textbf{Example} \\
+\midrule
+\endhead
+Policy when DSP cannot be disabled & Accept and flag the recording (likely required for iPhones if AGC stays on) vs ask to
+switch device. \\
+Level gate & Replace whole-clip RMS with a gated or active-speech level; set thresholds from bench and production data,
+not from the current $-30$/$-6$\,dBFS. \\
+Capture format & Keep MediaRecorder at a fixed high bitrate, or move to PCM WAV via AudioWorklet. \\
+Metadata & Store requested constraints and \texttt{get\allowbreak{}Supported\allowbreak{}Constraints()} next to \texttt{getSettings()}, also when
+\texttt{AudioRecorder} opens its own stream. \\
+Patient instructions & Use the phone's own mic, no Bluetooth headset, fixed distance, quiet room, mic mode ``Standard''. \\
+\bottomrule
+\end{longtable}
+
+\end{document}
