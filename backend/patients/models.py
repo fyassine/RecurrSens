@@ -440,6 +440,18 @@ class AudioFile(models.Model):
         verbose_name='Geräteinformationen',
         help_text='Erfasste Geräte-, Browser- und Mikrofondaten zum Aufnahmezeitpunkt',
     )
+    attempt_count = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        verbose_name='Aufnahmeversuche',
+        help_text='Anzahl Aufnahmen im Assistenten bis zu dieser (inklusive); leer = nicht erfasst',
+    )
+    rejected_attempts = models.JSONField(
+        default=list,
+        blank=True,
+        verbose_name='Verworfene Versuche',
+        help_text='Vorherige Versuche: Grund (z. B. too_quiet), Zeitpunkt, gemessene Pegel',
+    )
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='Erstellt am')
 
     class Meta:
@@ -505,6 +517,18 @@ class ExerciseSkip(models.Model):
     )
     exercise_id = models.CharField(
         max_length=50, verbose_name='Übungs-ID', help_text='References Exercise.exercise_id'
+    )
+    attempt_count = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        verbose_name='Aufnahmeversuche',
+        help_text='Anzahl Aufnahmen vor dem Überspringen; leer = nicht erfasst',
+    )
+    rejected_attempts = models.JSONField(
+        default=list,
+        blank=True,
+        verbose_name='Verworfene Versuche',
+        help_text='Versuche vor dem Überspringen: Grund, Zeitpunkt, gemessene Pegel',
     )
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='Erstellt am')
 

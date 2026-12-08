@@ -1,3 +1,5 @@
+import type { RecordingQuality } from './audioCapture';
+
 export interface AudioTrackSettingsInfo {
   label?: string;
   sample_rate?: number;
@@ -48,6 +50,7 @@ export interface RecordingDeviceInfo {
   device?: ClientDeviceEnvironment;
   browser?: ClientBrowserInfo;
   parsed?: ParsedDeviceInfo;
+  quality?: RecordingQuality;
 }
 
 /**

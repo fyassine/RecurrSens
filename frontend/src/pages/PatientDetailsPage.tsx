@@ -42,6 +42,7 @@ import { StatusBadge, PostOpSessionBadge } from '../components/Badges';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { AudioPlayer } from '../components/AudioPlayer';
 import AudioDeviceInfoBadge from '../components/AudioDeviceInfoBadge';
+import RecordingAttemptsBadge from '../components/RecordingAttemptsBadge';
 import { getRecordingDeviceInfo } from '../utils/deviceInfo';
 import { formatDate, formatDateTime, NO_RECORDING_DATE } from '../utils';
 import type { Exercise, AudioFile as AudioFileType } from '../types';
@@ -533,7 +534,10 @@ function AudioSection({
                     <span className="truncate text-xs text-[var(--app-text-secondary)]">{f.exercise_id}</span>
                   )}
                 </div>
-                <AudioDeviceInfoBadge info={f.device_info} />
+                <div className="flex shrink-0 items-center gap-1">
+                  <RecordingAttemptsBadge attemptCount={f.attempt_count} rejected={f.rejected_attempts} />
+                  <AudioDeviceInfoBadge info={f.device_info} />
+                </div>
               </div>
               <AudioPlayer fileId={f.id} />
             </div>

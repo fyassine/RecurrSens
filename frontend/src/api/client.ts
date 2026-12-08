@@ -8,6 +8,7 @@ import type {
   RecordingSession,
 } from '../types';
 import type { RecordingDeviceInfo } from '../utils/deviceInfo';
+import type { RecordingAttempts } from '../utils/audioCapture';
 
 const api = axios.create({
   baseURL: '/api',
@@ -352,6 +353,7 @@ export async function uploadAudio(
   exerciseId: string,
   sessionId?: string,
   deviceInfo?: RecordingDeviceInfo,
+  attempts?: RecordingAttempts,
 ): Promise<void> {
   const formData = new FormData();
   const filename = audioFilename(file);
@@ -362,6 +364,9 @@ export async function uploadAudio(
   }
   if (deviceInfo) {
     formData.append('device_info', JSON.stringify(deviceInfo));
+  }
+  if (attempts) {
+    formData.append('recording_attempts', JSON.stringify(attempts));
   }
   await publicApi.post(`/p/${token}/audio/upload/`, formData);
 }
@@ -431,6 +436,7 @@ export async function submitFeedback(
 export type ExerciseSkipPayload = {
   phase: 'PRE_OP' | 'POST_OP';
   exercise_id: string;
+  recording_attempts?: RecordingAttempts;
 };
 
 export async function skipExercise(
