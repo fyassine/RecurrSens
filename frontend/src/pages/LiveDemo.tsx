@@ -41,7 +41,7 @@ import {
 import { AlertTriangle, CheckCircle2, RotateCcw, ShieldCheck, Timer } from 'lucide-react';
 import AudioRecorder from '../components/AudioRecorder';
 import { analyzeDemoRecording, type DemoAnalysis, type DemoRecording } from '../api/client';
-import { calculateRMS, getAudioDuration } from '../utils';
+import { validateRecording } from '../utils/audioCapture';
 
 // Representative ages sent to the FiLM model for each age-band chip — the demo
 // only has budget for a coarse band, not an exact age (see the design doc's
@@ -84,11 +84,6 @@ const DEMO_EXERCISES: DemoExercise[] = [
   },
 ];
 
-// Same thresholds as the patient wizard (useExerciseSession), so a demo
-// recording is held to the same signal quality as a clinical one.
-const THRESHOLDS = { MIN_DBFS: -30, MAX_DBFS: -6 };
-const TOO_QUIET = 'Die Aufnahme ist zu leise. Bitte sprechen Sie lauter oder näher am Mikrofon.';
-
 type Phase = 'record' | 'analyzing' | 'result';
 
 export default function LiveDemo() {
@@ -118,33 +113,13 @@ export default function LiveDemo() {
   const handleRecordingComplete = async (recorded: Blob) => {
     setRequestError(null);
 
-    if (recorded.size === 0) {
-      setQualityError(TOO_QUIET);
-      return;
-    }
-
     setQualityError(null);
 
-    try {
-      const dbfs = await calculateRMS(recorded);
-      if (dbfs < THRESHOLDS.MIN_DBFS) {
-        setQualityError(TOO_QUIET);
-        return;
-      }
-      if (dbfs > THRESHOLDS.MAX_DBFS) {
-        setQualityError('Die Aufnahme ist zu laut und übersteuert. Bitte etwas mehr Abstand zum Mikrofon.');
-        return;
-      }
-
-      const duration = await getAudioDuration(recorded);
-      if (duration < currentExercise.minSeconds) {
-        setQualityError(
-          `Die Aufnahme ist zu kurz (${duration.toFixed(1)}s). Bitte mindestens ${currentExercise.minSeconds} Sekunden aufnehmen.`,
-        );
-        return;
-      }
-    } catch {
-      setQualityError(TOO_QUIET);
+    // Same checks as the patient wizard, so a demo recording is held to the
+    // same signal quality as a clinical one.
+    const { error } = await validateRecording(recorded, currentExercise.minSeconds);
+    if (error) {
+      setQualityError(error);
       return;
     }
 

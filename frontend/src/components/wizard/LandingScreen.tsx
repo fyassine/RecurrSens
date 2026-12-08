@@ -11,6 +11,7 @@ import {
 } from '@mantine/core';
 import { CheckCircle2, Mic, MicOff } from 'lucide-react';
 import { advancePublicPatient } from '../../api/client';
+import { getMicStream } from '../../utils/audioCapture';
 
 type PermState = 'granted' | 'prompt' | 'denied' | 'unknown';
 
@@ -117,7 +118,7 @@ export default function LandingScreen({
     setMicError('');
 
     try {
-      const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const micStream = await getMicStream();
       await advancePublicPatient(token);
       onStart(micStream);
     } catch (err: unknown) {

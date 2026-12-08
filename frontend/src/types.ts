@@ -1,4 +1,5 @@
 import type { RecordingDeviceInfo } from './utils/deviceInfo';
+import type { RejectedAttempt } from './utils/audioCapture';
 
 export interface Patient {
   id: string;
@@ -61,6 +62,8 @@ export interface AudioFile {
   phase: 'PRE_OP' | 'POST_OP';
   session: string | null;
   device_info?: RecordingDeviceInfo;
+  attempt_count?: number | null;
+  rejected_attempts?: RejectedAttempt[];
   created_at: string;
 }
 

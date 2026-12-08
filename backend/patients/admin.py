@@ -52,6 +52,14 @@ def create_postop_session(modeladmin, request, queryset):
         services.create_recording_session(patient, 'POST_OP')
 
 
+def _attempts_summary(obj) -> str:
+    """'3 (too_quiet×2)' — attempts in the wizard and why earlier ones were not kept."""
+    if obj.attempt_count is None:
+        return '—'
+    reasons = services.summarize_rejected_attempts(obj.rejected_attempts)
+    return f'{obj.attempt_count} ({reasons})' if reasons else str(obj.attempt_count)
+
+
 @admin.register(Patient)
 class PatientAdmin(admin.ModelAdmin):
     """Admin configuration for Patient model."""
@@ -165,17 +173,22 @@ class AudioFileAdmin(admin.ModelAdmin):
         'phase',
         'session',
         'device_summary',
+        'attempts_summary',
         'storage_key',
         'created_at',
     )
     list_filter = ('phase', 'exercise_id')
     search_fields = ('patient__patient_id', 'exercise_id', 'storage_key')
-    readonly_fields = ('id', 'created_at')
+    readonly_fields = ('id', 'created_at', 'attempt_count', 'rejected_attempts')
     raw_id_fields = ('patient', 'session')
 
     @admin.display(description='Gerät / Mikrofon')
     def device_summary(self, obj):
         return services.summarize_device_info(obj.device_info) or '—'
+
+    @admin.display(description='Versuche', ordering='attempt_count')
+    def attempts_summary(self, obj):
+        return _attempts_summary(obj)
 
 
 @admin.register(Exercise)
@@ -204,10 +217,14 @@ class PatientFeedbackAdmin(admin.ModelAdmin):
 class ExerciseSkipAdmin(admin.ModelAdmin):
     """Admin configuration for skipped exercises."""
 
-    list_display = ('patient', 'phase', 'exercise_id', 'created_at')
+    list_display = ('patient', 'phase', 'exercise_id', 'attempts_summary', 'created_at')
     list_filter = ('phase',)
     search_fields = ('patient__patient_id', 'exercise_id')
-    readonly_fields = ('id', 'created_at')
+    readonly_fields = ('id', 'created_at', 'attempt_count', 'rejected_attempts')
+
+    @admin.display(description='Versuche', ordering='attempt_count')
+    def attempts_summary(self, obj):
+        return _attempts_summary(obj)
     ordering = ('-created_at',)
     raw_id_fields = ('patient',)
 

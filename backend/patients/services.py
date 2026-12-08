@@ -13,6 +13,7 @@ import csv
 import io
 import json
 import logging
+import math
 import os
 import zipfile
 from datetime import date, datetime
@@ -598,6 +599,8 @@ def export_patients_zip(patient_ids: list | None = None) -> bytes:
                 'Kanaele',
                 'Rauschunterdrueckung',
                 'MIME_Typ',
+                'Aufnahmeversuche',
+                'Verworfene_Versuche',
                 'Erstellt_am',
             ]
         )
@@ -661,6 +664,8 @@ def export_patients_zip(patient_ids: list | None = None) -> bytes:
                         mic.get('channel_count') or '',
                         mic.get('noise_suppression') if mic.get('noise_suppression') is not None else '',
                         fmt.get('mime_type') or '',
+                        audio_file.attempt_count if audio_file.attempt_count is not None else '',
+                        summarize_rejected_attempts(audio_file.rejected_attempts),
                         _format_date(audio_file.created_at),
                     ]
                 )
@@ -787,6 +792,71 @@ def parse_user_agent(ua_string: str) -> dict:
         'device_type': device_type,
         'device_family': ua.device.family,
     }
+
+
+# Reasons the patient wizard reports for a recording that was not kept.
+RECORDING_ATTEMPT_REASONS = frozenset({
+    'too_quiet', 'too_loud', 'too_noisy', 'too_short', 'too_short_press',
+    'no_audio', 'decode_failed', 'mic_error', 'discarded',
+})
+_ATTEMPT_QUALITY_KEYS = (
+    'speech_dbfs', 'noise_dbfs', 'snr_db', 'speech_seconds', 'clipped_ratio', 'duration_seconds',
+)
+MAX_REJECTED_ATTEMPTS = 50
+
+
+def _is_number_or_none(value) -> bool:
+    if value is None:
+        return True
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def parse_recording_attempts(raw: dict | str | None) -> tuple[int | None, list[dict]]:
+    """
+    Validate the wizard's attempt history for one exercise.
+
+    Returns (attempt_count, rejected_attempts). attempt_count is None when the
+    client sent nothing usable, so callers keep the model default. Unknown
+    reasons and non-numeric quality values are dropped rather than rejected:
+    this is telemetry and must never block an upload or skip.
+    """
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (ValueError, TypeError):
+            return None, []
+    if not isinstance(raw, dict):
+        return None, []
+
+    rejected: list[dict] = []
+    for entry in (raw.get('rejected_attempts') or [])[:MAX_REJECTED_ATTEMPTS]:
+        if not isinstance(entry, dict) or entry.get('reason') not in RECORDING_ATTEMPT_REASONS:
+            continue
+        clean: dict = {'reason': entry['reason']}
+        if isinstance(entry.get('at'), str):
+            clean['at'] = entry['at'][:40]
+        quality = entry.get('quality')
+        if isinstance(quality, dict):
+            clean['quality'] = {
+                key: value
+                for key in _ATTEMPT_QUALITY_KEYS
+                if key in quality and _is_number_or_none(value := quality[key])
+            }
+        rejected.append(clean)
+
+    count = raw.get('attempt_count')
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        return None, rejected
+    return min(count, 32767), rejected
+
+
+def summarize_rejected_attempts(rejected: list[dict] | None) -> str:
+    """Reasons of the attempts not kept, e.g. 'too_quiet×2, discarded'; '' if none."""
+    reasons: dict[str, int] = {}
+    for entry in rejected or []:
+        if isinstance(entry, dict) and entry.get('reason'):
+            reasons[entry['reason']] = reasons.get(entry['reason'], 0) + 1
+    return ', '.join(f'{r}×{n}' if n > 1 else r for r, n in reasons.items())
 
 
 def enrich_device_info(raw_info: dict | str | None, ua_header: str = '') -> dict:

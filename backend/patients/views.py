@@ -625,11 +625,17 @@ class ExerciseSkipView(APIView):
 
         data = serializer.validated_data
         active_session = services.get_active_session(patient, data['phase'])
+        attempt_count, rejected_attempts = services.parse_recording_attempts(
+            request.data.get('recording_attempts')
+        )
+        defaults = {'phase': data['phase'], 'rejected_attempts': rejected_attempts}
+        if attempt_count is not None:
+            defaults['attempt_count'] = attempt_count
         skip, created = ExerciseSkip.objects.get_or_create(
             patient=patient,
             session=active_session,
             exercise_id=data['exercise_id'],
-            defaults={'phase': data['phase']},
+            defaults=defaults,
         )
 
         if created:
@@ -762,6 +768,13 @@ class AudioUploadView(APIView):
         device_info_raw = request.data.get('device_info')
         ua_header = request.META.get('HTTP_USER_AGENT', '')
         device_info = services.enrich_device_info(device_info_raw, ua_header)
+        attempt_count, rejected_attempts = services.parse_recording_attempts(
+            request.data.get('recording_attempts')
+        )
+        attempt_fields = {'rejected_attempts': rejected_attempts}
+        if attempt_count is not None:
+            # The kept recording is itself an attempt, so never below 1.
+            attempt_fields['attempt_count'] = max(1, attempt_count)
 
         # Create DB record
         try:
@@ -772,6 +785,7 @@ class AudioUploadView(APIView):
                 phase=phase,
                 storage_key=key,
                 device_info=device_info,
+                **attempt_fields,
             )
         except Exception as e:
             # Cleanup S3 if DB save fails

@@ -1,11 +1,13 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { uploadAudio, advancePublicPatient, getExercises, skipExercise } from '../api/client';
-import { calculateRMS, getAudioDuration } from '../utils';
+import {
+  validateRecording,
+  type RecordingAttempts,
+  type RecordingQuality,
+  type RejectReason,
+} from '../utils/audioCapture';
 import { getRecordingDeviceInfo } from '../utils/deviceInfo';
 import type { Exercise } from '../types';
-
-const THRESHOLDS = { MIN_DBFS: -30, MAX_DBFS: -6 };
-const LOW_QUALITY_MESSAGE = 'Die Aufnahme ist zu leise. Bitte sprechen Sie lauter oder näher am Mikrofon.';
 
 export function getMinDuration(exerciseId: string): number {
   if (exerciseId === 'happy_birthday') return 6;
@@ -23,6 +25,10 @@ export function useExerciseSession(
   const [exercises, setExercises] = useState<Exercise[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [currentBlob, setCurrentBlob] = useState<Blob | null>(null);
+  const [currentQuality, setCurrentQuality] = useState<RecordingQuality | null>(null);
+  // Every recording made for the current exercise and why the ones not kept
+  // were dropped; sent with its upload or skip, reset per exercise.
+  const attemptsRef = useRef<RecordingAttempts>({ attempt_count: 0, rejected_attempts: [] });
   const [isUploading, setIsUploading] = useState(false);
   const [isSkipping, setIsSkipping] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -45,48 +51,54 @@ export function useExerciseSession(
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const logRejected = (reason: RejectReason, quality?: RecordingQuality | null) => {
+    attemptsRef.current.rejected_attempts.push({
+      reason,
+      at: new Date().toISOString(),
+      ...(quality ? { quality } : {}),
+    });
+  };
+
   const handleRecordingComplete = async (blob: Blob) => {
-    if (blob.size === 0) {
-      setCurrentBlob(null);
-      setAudioQualityError(LOW_QUALITY_MESSAGE);
-      return;
-    }
-
-    setCurrentBlob(blob);
+    setCurrentBlob(blob.size > 0 ? blob : null);
     setAudioQualityError(null);
+    attemptsRef.current.attempt_count += 1;
 
-    try {
-      const dbfs = await calculateRMS(blob);
-      if (dbfs < THRESHOLDS.MIN_DBFS) {
-        setAudioQualityError(LOW_QUALITY_MESSAGE);
-        setQualityFailCount((prev) => prev + 1);
-        return;
-      } else if (dbfs > THRESHOLDS.MAX_DBFS) {
-        setAudioQualityError('Die Aufnahme ist zu laut und übersteuert. Bitte etwas mehr Abstand zum Mikrofon.');
-        return;
-      }
-
-      const duration = await getAudioDuration(blob);
-      const exerciseId = exercises[currentIndex]?.exercise_id ?? '';
-      const minSec = getMinDuration(exerciseId);
-      if (duration < minSec) {
-        setAudioQualityError(`Die Aufnahme ist zu kurz (${duration.toFixed(1)}s). Bitte mindestens ${minSec} Sekunden aufnehmen.`);
-        setQualityFailCount((prev) => prev + 1);
-      }
-    } catch {
-      setAudioQualityError(LOW_QUALITY_MESSAGE);
+    const exerciseId = exercises[currentIndex]?.exercise_id ?? '';
+    const { error, reason, quality } = await validateRecording(blob, getMinDuration(exerciseId));
+    setCurrentQuality(quality);
+    if (error) {
+      logRejected(reason ?? 'too_quiet', quality);
+      setAudioQualityError(error);
+      setQualityFailCount((prev) => prev + 1);
     }
   };
 
-  const handleRecordingError = (message: string) => {
+  const handleRecordingError = (message: string, reason: RejectReason = 'mic_error') => {
+    attemptsRef.current.attempt_count += 1;
+    logRejected(reason);
     setCurrentBlob(null);
+    setCurrentQuality(null);
     setAudioQualityError(message);
   };
 
-  const handleRecordingReset = () => {
+  const clearRecording = () => {
     setCurrentBlob(null);
+    setCurrentQuality(null);
     setAudioQualityError(null);
     setSkipError(null);
+  };
+
+  // A usable recording the patient throws away still counts: it shows how
+  // often patients were unsure of a take, not only how often it failed.
+  const logDiscardedIfUsable = () => {
+    if (currentBlob && !audioQualityError) logRejected('discarded', currentQuality);
+  };
+
+  // "Neu aufnehmen" in the recorder.
+  const handleRecordingReset = () => {
+    logDiscardedIfUsable();
+    clearRecording();
   };
 
   const getNextIncompleteIndex = (startIndex: number, completedSet: Set<string>) => {
@@ -107,7 +119,8 @@ export function useExerciseSession(
 
     setCurrentIndex(nextIndex);
     setQualityFailCount(0);
-    handleRecordingReset();
+    attemptsRef.current = { attempt_count: 0, rejected_attempts: [] };
+    clearRecording();
   };
 
   const hasNextIncomplete =
@@ -121,8 +134,12 @@ export function useExerciseSession(
     setIsUploading(true);
     try {
       const exerciseId = exercises[currentIndex].exercise_id;
-      const deviceInfo = getRecordingDeviceInfo(micStream, currentBlob.type);
-      await uploadAudio(token, currentBlob, exerciseId, undefined, deviceInfo);
+      const deviceInfo = {
+        ...getRecordingDeviceInfo(micStream, currentBlob.type),
+        // Measured levels, kept with the recording to tune the limits later.
+        ...(currentQuality ? { quality: currentQuality } : {}),
+      };
+      await uploadAudio(token, currentBlob, exerciseId, undefined, deviceInfo, attemptsRef.current);
 
       const nextCompleted = new Set(completedIds);
       nextCompleted.add(exerciseId);
@@ -142,8 +159,13 @@ export function useExerciseSession(
     setIsSkipping(true);
     setSkipError(null);
 
+    logDiscardedIfUsable();
     try {
-      await skipExercise(token, { phase, exercise_id: exerciseId });
+      await skipExercise(token, {
+        phase,
+        exercise_id: exerciseId,
+        recording_attempts: attemptsRef.current,
+      });
     } catch {
       setSkipError('Überspringen fehlgeschlagen. Bitte prüfen Sie Ihre Verbindung.');
     }

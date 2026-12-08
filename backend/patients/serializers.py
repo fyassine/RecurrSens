@@ -70,9 +70,11 @@ class AudioFileSerializer(serializers.ModelSerializer):
             'phase',
             'storage_key',
             'device_info',
+            'attempt_count',
+            'rejected_attempts',
             'created_at',
         ]
-        read_only_fields = ['id', 'created_at']
+        read_only_fields = ['id', 'created_at', 'attempt_count', 'rejected_attempts']
 
 
 class AudioFileCompactSerializer(serializers.ModelSerializer):
@@ -80,7 +82,16 @@ class AudioFileCompactSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = AudioFile
-        fields = ['id', 'exercise_id', 'phase', 'session', 'device_info', 'created_at']
+        fields = [
+            'id',
+            'exercise_id',
+            'phase',
+            'session',
+            'device_info',
+            'attempt_count',
+            'rejected_attempts',
+            'created_at',
+        ]
         read_only_fields = fields
 
 
@@ -120,7 +131,7 @@ class ExerciseSkipSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ExerciseSkip
-        fields = ['id', 'phase', 'exercise_id', 'created_at']
+        fields = ['id', 'phase', 'exercise_id', 'attempt_count', 'rejected_attempts', 'created_at']
         read_only_fields = fields
 
 

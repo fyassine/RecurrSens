@@ -3,6 +3,12 @@ import { ActionIcon, Button, Progress, Text } from '@mantine/core';
 import { Play, Square, Mic, RotateCcw } from 'lucide-react';
 import AudioVisualizer from './AudioVisualizer';
 import { formatTime, getAudioDuration } from '../utils';
+import {
+  getMicStream,
+  MIN_PRESS_SECONDS,
+  RECORDING_MESSAGES,
+  type RejectReason,
+} from '../utils/audioCapture';
 
 interface AudioRecorderProps {
   exampleAudioUrl?: string;
@@ -10,7 +16,7 @@ interface AudioRecorderProps {
   hasQualityError?: boolean;
   onRecordingComplete: (blob: Blob) => void;
   onRecordingReset?: () => void;
-  onRecordingError?: (message: string) => void;
+  onRecordingError?: (message: string, reason: RejectReason) => void;
 }
 
 export default function AudioRecorder({
@@ -91,7 +97,7 @@ export default function AudioRecorder({
 
     try {
       const mediaStream =
-        externalStream ?? (await navigator.mediaDevices.getUserMedia({ audio: true }));
+        externalStream ?? (await getMicStream());
 
       if (!isPressingRef.current) {
         if (!externalStream) mediaStream.getTracks().forEach((t) => t.stop());
@@ -121,22 +127,26 @@ export default function AudioRecorder({
 
       mediaRecorder.onerror = () => {
         cleanupRecording(externalStream ? undefined : mediaStream);
-        onRecordingError?.('Mikrofonfehler während der Aufnahme. Bitte prüfen Sie das Mikrofon und versuchen Sie es erneut.');
+        onRecordingError?.(
+          'Mikrofonfehler während der Aufnahme. Bitte prüfen Sie das Mikrofon und versuchen Sie es erneut.',
+          'mic_error',
+        );
       };
 
       mediaRecorder.onstop = () => {
-        if (chunksRef.current.length === 0) {
-          cleanupRecording(externalStream ? undefined : mediaStream);
-          onRecordingError?.('Die Aufnahme ist zu leise. Bitte sprechen Sie lauter oder näher am Mikrofon.');
-          return;
-        }
-
         const type = mimeTypeRef.current || mediaRecorder.mimeType || 'audio/webm';
         const blob = new Blob(chunksRef.current, { type });
 
         if (blob.size === 0) {
+          // No data at all: a quick tap is "too short"; a real press that still
+          // captured nothing points at the microphone, not at the voice.
+          const pressSeconds = (Date.now() - recordingStartTimeRef.current) / 1000;
           cleanupRecording(externalStream ? undefined : mediaStream);
-          onRecordingError?.('Die Aufnahme ist zu leise. Bitte sprechen Sie lauter oder näher am Mikrofon.');
+          if (pressSeconds < MIN_PRESS_SECONDS) {
+            onRecordingError?.(RECORDING_MESSAGES.tooShortPress, 'too_short_press');
+          } else {
+            onRecordingError?.(RECORDING_MESSAGES.noAudio, 'no_audio');
+          }
           return;
         }
 
@@ -181,7 +191,7 @@ export default function AudioRecorder({
         message = 'Zugriff auf das Mikrofon wurde verweigert. Bitte erlauben Sie den Zugriff in den Browser-Einstellungen.';
       }
 
-      if (onRecordingError) onRecordingError(message);
+      if (onRecordingError) onRecordingError(message, 'mic_error');
       else alert(message);
     }
   };
