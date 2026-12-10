@@ -8,10 +8,7 @@
 ![React](https://img.shields.io/badge/React-19-61DAFB)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED)
 
-<!-- DEMO: add a 10-20 s GIF or screenshot strip here (patient recording wizard -> clinician dashboard with prediction + Grad-CAM).
-     Save as docs/assets/demo.gif and uncomment:
-![RecurrSens demo](docs/assets/demo.gif)
--->
+![Strong in-domain, weak transfer: AUC of SVD-trained models on the public corpus vs. RecurrSens clinic visits](docs/assets/results.png)
 
 ## Why it exists
 
@@ -29,6 +26,22 @@ Diagnosing vocal cord paralysis from voice needs paired recordings (before and a
 | Multi-center access | `SUPER_ADMIN` and `CENTER_USER` roles; center users only see and create their own center's patients |
 | Research export | CSV summary + audio ZIP for completed patients; per-patient PDF with QR code |
 | Live demo mode | Booth-friendly flow that stores no audio and writes no database rows (see [design decisions](#design-decisions-and-trade-offs)) |
+
+## Key results
+
+The ML models are developed in a separate research repo and served to this platform as an inference service. They were trained on the public Saarbrücken Voice Database (SVD, 836 speakers) and then tested on visits collected with RecurrSens itself.
+
+| Setting | Model | ROC-AUC (95% CI) | Notes |
+|---|---|---|---|
+| SVD, held-out speakers (126 speakers, 133 sessions) | FiLM (HuBERT + eGeMAPS, age/sex conditioned) | **0.938** (0.816 to 0.978) | 0.937 ± 0.007 over 5 seeds; sensitivity 0.88, specificity 0.82, Brier 0.107 |
+| SVD, held-out speakers | gradCAM-Pro (ResNet-50 on mel-spectrograms) | 0.905 | Grad-CAM maps shown to clinicians |
+| SVD, held-out speakers | biovoiceNet (Praat biomarkers) | 0.907 | Rule-based thresholds scored 0.725 on the same held-out speakers |
+| RecurrSens clinic visits (220 visits, 27 paresis) | FiLM | 0.545 (0.401 to 0.683) | No better than chance within the CI |
+| RecurrSens clinic visits | biovoiceNet, Praat rules | 0.645 (0.528 to 0.743) | Best of the four, still weak |
+
+Speaker-grouped splits are used everywhere. An earlier audit found that naive session-level splits leaked speakers between train and test, which is fixed.
+
+**The honest takeaway:** the models work in-domain and do not yet transfer to clinic recordings. Eight SVD/clinic training strategies (pooling, up-weighting, fine-tuning, per-corpus normalisation, domain-adversarial) were tested with participant-grouped cross-validation, and none improved significantly over SVD-only. With only 6 paresis participants in the clinic corpus, every clinic CI is wide. That is why this platform exists: it collects the paired pre- and post-operative data needed to close the gap.
 
 ## Architecture
 
@@ -108,11 +121,12 @@ Full list in [.env.example](.env.example).
 
 ## Limitations and future work
 
-- The model is not bundled: inference is a separate service, and the live-demo inference is currently a stub. Reported model metrics will live with the ML work, not here.
+- **Models do not yet transfer to clinic data** (AUC about 0.55 on 220 visits, see [key results](#key-results)); the clinic corpus has only 6 participants with paresis, and most healthy labels are assumed rather than laryngoscopy-confirmed.
+- The model is not bundled: inference is a separate service, and the live-demo inference is currently a stub.
 - CI runs Ruff and the backend test suite; frontend tests (Vitest) are not yet in the pipeline.
 - Garage runs single-node, so there is no storage redundancy beyond backups.
 - Patient access is bearer-token based; short-lived or one-time tokens would be a stronger model.
-- Planned: tighter integration of the ML pipeline with the production inference contract, and published evaluation results.
+- Planned: more confirmed-paresis participants, device-controlled pre/post-op analysis (recording device is unknown for many visits), and promoting a retrained model bundle to the serving service.
 
 ## My role and context
 
