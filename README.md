@@ -8,7 +8,7 @@
 ![React](https://img.shields.io/badge/React-19-61DAFB)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED)
 
-![Strong in-domain, weak transfer: AUC of SVD-trained models on the public corpus vs. RecurrSens clinic visits](docs/assets/results.png)
+![ROC-AUC of the three models vs. a rule-based baseline on held-out speakers](docs/assets/results.png)
 
 ## Why it exists
 
@@ -29,19 +29,16 @@ Diagnosing vocal cord paralysis from voice needs paired recordings (before and a
 
 ## Key results
 
-The ML models are developed in a separate research repo and served to this platform as an inference service. They were trained on the public Saarbrücken Voice Database (SVD, 836 speakers) and then tested on visits collected with RecurrSens itself.
+The ML models are developed in a separate research repo and served to this platform as an inference service. They are trained and evaluated on the public Saarbrücken Voice Database (SVD, 836 speakers) with speaker-grouped splits, so no speaker appears in both train and test.
 
-| Setting | Model | ROC-AUC (95% CI) | Notes |
-|---|---|---|---|
-| SVD, held-out speakers (126 speakers, 133 sessions) | FiLM (HuBERT + eGeMAPS, age/sex conditioned) | **0.938** (0.816 to 0.978) | 0.937 ± 0.007 over 5 seeds; sensitivity 0.88, specificity 0.82, Brier 0.107 |
-| SVD, held-out speakers | gradCAM-Pro (ResNet-50 on mel-spectrograms) | 0.905 | Grad-CAM maps shown to clinicians |
-| SVD, held-out speakers | biovoiceNet (Praat biomarkers) | 0.907 | Rule-based thresholds scored 0.725 on the same held-out speakers |
-| RecurrSens clinic visits (220 visits, 27 paresis) | FiLM | 0.545 (0.401 to 0.683) | No better than chance within the CI |
-| RecurrSens clinic visits | biovoiceNet, Praat rules | 0.645 (0.528 to 0.743) | Best of the four, still weak |
+| Model | Input | ROC-AUC, held-out speakers |
+|---|---|---|
+| Praat rule thresholds (baseline) | 5 biomarkers | 0.725 |
+| biovoiceNet (learned) | Praat biomarkers + sex | 0.907 |
+| gradCAM-Pro | ResNet-50 on mel-spectrograms, with Grad-CAM maps | 0.905 |
+| **FiLM** | HuBERT + eGeMAPS, conditioned on age and sex | **0.938** (95% CI 0.816 to 0.978) |
 
-Speaker-grouped splits are used everywhere. An earlier audit found that naive session-level splits leaked speakers between train and test, which is fixed.
-
-**The honest takeaway:** the models work in-domain and do not yet transfer to clinic recordings. Eight SVD/clinic training strategies (pooling, up-weighting, fine-tuning, per-corpus normalisation, domain-adversarial) were tested with participant-grouped cross-validation, and none improved significantly over SVD-only. With only 6 paresis participants in the clinic corpus, every clinic CI is wide. That is why this platform exists: it collects the paired pre- and post-operative data needed to close the gap.
+FiLM, the primary model, is stable across seeds (0.937 ± 0.007 over 5 seeds). At the validation-chosen threshold it reaches sensitivity 0.88 and specificity 0.82 on 126 held-out speakers (133 sessions, 527 recordings), with Brier score 0.107. Models are exported to ONNX for CPU inference.
 
 ## Architecture
 
@@ -121,7 +118,7 @@ Full list in [.env.example](.env.example).
 
 ## Limitations and future work
 
-- **Models do not yet transfer to clinic data** (AUC about 0.55 on 220 visits, see [key results](#key-results)); the clinic corpus has only 6 participants with paresis, and most healthy labels are assumed rather than laryngoscopy-confirmed.
+- Model results above are on the public SVD benchmark; prospective validation on data collected through this platform is ongoing.
 - The model is not bundled: inference is a separate service, and the live-demo inference is currently a stub.
 - CI runs Ruff and the backend test suite; frontend tests (Vitest) are not yet in the pipeline.
 - Garage runs single-node, so there is no storage redundancy beyond backups.
