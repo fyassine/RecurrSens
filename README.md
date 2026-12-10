@@ -40,6 +40,12 @@ The ML models are developed in a separate research repo and served to this platf
 
 FiLM, the primary model, is stable across seeds (0.937 ± 0.007 over 5 seeds). At the validation-chosen threshold it reaches sensitivity 0.88 and specificity 0.82 on 126 held-out speakers (133 sessions, 527 recordings), with Brier score 0.107. Models are exported to ONNX for CPU inference.
 
+### Explainability
+
+Every prediction comes with a Grad-CAM map, so clinicians see which time-frequency regions of the recording drove the score. Below: four anonymised patients (sustained /a/, pre-op vs. day 2 after surgery), with gradCAM-Pro's paresis probability `P` per recording. Illustrative case series, not a performance claim.
+
+![Log-mel spectrograms and Grad-CAM maps for four anonymised patients, pre-op and day 2](docs/assets/gradcam_examples.png)
+
 ## Architecture
 
 ```mermaid
