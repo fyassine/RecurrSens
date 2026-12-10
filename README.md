@@ -1,189 +1,140 @@
 # RecurrSens
 
-Medical web platform for vocal cord lesion (recurrent laryngeal nerve paresis) diagnosis. Clinicians manage patient records and audio recordings; an AI inference service predicts outcomes asynchronously; all data can be exported for clinical research.
+**Clinical voice-data platform for recurrent laryngeal nerve paresis: patients record pre- and post-operative voice samples from their own phone via QR code, an AI service scores them asynchronously with Grad-CAM explanations, and clinicians export a research-ready dataset.**
 
----
+![CI](https://github.com/fyassine/RecurrSens/actions/workflows/ci.yml/badge.svg)
+![Python](https://img.shields.io/badge/Python-3.12-blue)
+![Django](https://img.shields.io/badge/Django-5.1-092E20)
+![React](https://img.shields.io/badge/React-19-61DAFB)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED)
 
-## Features
+<!-- DEMO: add a 10-20 s GIF or screenshot strip here (patient recording wizard -> clinician dashboard with prediction + Grad-CAM).
+     Save as docs/assets/demo.gif and uncomment:
+![RecurrSens demo](docs/assets/demo.gif)
+-->
 
-- Patient management with a linear workflow (NEW → CONSENT_GIVEN → PRE_OP_DONE → POST_OP_STARTED → POST_OP_DONE)
-- Guided patient-facing recording wizard (accessible via QR code, no login required)
-- Pre-operative and post-operative voice audio recordings per exercise
-- Asynchronous AI inference with Grad-CAM explainability and confidence scores
-- PDF + QR code generation per patient
-- CSV + audio ZIP export for completed patients
+## Why it exists
 
----
+Diagnosing vocal cord paralysis from voice needs paired recordings (before and after surgery) from many patients, collected consistently and under strict data-protection rules. Doing this on paper or by email does not scale. RecurrSens replaces that with a guided, login-free recording flow for patients and a role-aware dashboard for clinics, and it feeds each recording to an ML model so clinicians can see a prediction and *why* the model made it.
+
+## What you get
+
+| Capability | How it works |
+|---|---|
+| Patient workflow | 5-state machine enforced server-side: `NEW → CONSENT_GIVEN → PRE_OP_DONE → POST_OP_STARTED → POST_OP_DONE` |
+| Patient-facing wizard | Opened from a QR code, no account needed; consent, demographics, guided recordings per exercise |
+| Recording quality gate | In-browser waveform, playback, and RMS level check (accepted range −30 to −6 dBFS) before upload |
+| Direct-to-storage upload | Browser uploads audio to S3 via pre-signed URLs, so large files never pass through Django |
+| Async AI inference | Celery task calls the inference service, stores label, confidence, Grad-CAM and reasoning; 3 retries, 30 s back-off |
+| Multi-center access | `SUPER_ADMIN` and `CENTER_USER` roles; center users only see and create their own center's patients |
+| Research export | CSV summary + audio ZIP for completed patients; per-patient PDF with QR code |
+| Live demo mode | Booth-friendly flow that stores no audio and writes no database rows (see [design decisions](#design-decisions-and-trade-offs)) |
 
 ## Architecture
 
-A containerised microservice setup orchestrated with Docker Compose:
-
+```mermaid
+graph TD
+    Phone["Patient phone (QR link)"] -->|HTTPS| Nginx
+    Clinician["Clinician browser"] -->|HTTPS| Nginx
+    Nginx -->|/api, /admin| Django["Django + DRF (Gunicorn)"]
+    Nginx -.->|serves| SPA["React SPA"]
+    Phone -.->|pre-signed PUT| Garage[("Garage S3: audio")]
+    Django --> PG[("PostgreSQL 16")]
+    Django -->|presign, read| Garage
+    Django -->|enqueue| Redis[("Redis")]
+    Redis --> Celery["Celery worker"]
+    Celery -->|/predict, /reasoning| Inference["Inference service (separate)"]
+    Celery --> PG
 ```
-Browser → Nginx → Django (DRF) → PostgreSQL
-                              → MinIO / S3  (audio files)
-                              → Redis → Celery → Inference Service
-```
 
-See [docs/architecture.md](docs/architecture.md) for the full system diagram and data model.
-
----
-
-## Tech Stack
+Full write-up with data model and endpoint tables: [docs/architecture.md](docs/architecture.md).
 
 | Layer | Choice |
 |---|---|
-| Frontend | React 19, Vite 8, TypeScript, Mantine 7, Tailwind CSS, Motion |
+| Frontend | React 19, Vite, TypeScript, Mantine 7, Tailwind CSS |
 | Backend | Django 5.1, Django REST Framework, Python 3.12 |
-| Database | PostgreSQL 16 |
-| Object storage | Garage (self-hosted S3) |
-| Task queue | Celery 5 + Redis 7 |
-| Auth | JWT (SimpleJWT) for admins; UUID token for patients |
-| Infra | Docker Compose, Nginx, Gunicorn |
+| Data | PostgreSQL 16, Garage (self-hosted S3) |
+| Async | Celery 5 + Redis 7 |
+| Auth | JWT (SimpleJWT, rotating refresh tokens) for staff; UUID token for patients |
+| Ops | Docker Compose (dev / demo / staging / prod overlays), Nginx, GitHub Actions (Ruff + backend tests, image build, deploy) |
 
----
+## Quickstart
 
-## Local Development Setup
-
-**Prerequisites:** Docker & Docker Compose, Node.js 22+
-
-### 1. Clone and configure
+Needs Docker, Docker Compose and Node.js 22+.
 
 ```bash
-git clone <repo-url>
-cd RecurrSens
-cp .env.example .env   # fill in your values
+git clone https://github.com/fyassine/RecurrSens.git && cd RecurrSens
+cp .env.example .env        # defaults work for local development
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+cd frontend && npm install && npm run dev
 ```
 
-### 2. Start backend services
+Open **http://localhost:5173**. The backend container applies migrations, loads the exercise fixtures and creates a default superuser on start. API runs at `http://localhost:8000/api/`, Django admin at `http://localhost:8000/admin/`.
+
+Run the tests:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up
+docker compose exec backend python manage.py test --verbosity=2
 ```
 
-This starts PostgreSQL (5432), Garage (3900), Redis (6379), Django dev server (8000), and Celery worker. Nginx is disabled in dev.
+> The AI model is served by a separate inference service (`INFERENCE_SERVICE_URL`). Without it the platform still works end to end; predictions simply stay `TODO`.
 
-### 3. Start the frontend
-
-```bash
-cd frontend
-npm install
-npm run dev
-```
-
-Frontend is available at **http://localhost:5173**
-
-### 4. First-time setup
-
-```bash
-# Run migrations
-docker compose -f docker-compose.yml -f docker-compose.dev.yml exec backend python manage.py migrate
-
-# Create a superuser
-docker compose -f docker-compose.yml -f docker-compose.dev.yml exec backend python manage.py createsuperuser
-```
-
----
-
-## Environment Variables
-
-Copy `.env.example` to `.env` and set:
+<details>
+<summary>Key environment variables</summary>
 
 ```env
 DJANGO_SECRET_KEY=change-me-in-production
 ALLOWED_HOSTS=localhost
 DB_NAME=stimmbandlaesion
-DB_USER=postgres
-DB_PASSWORD=postgres
-DB_PORT=5432
-# Garage key format: GK + 24 hex chars / 64 hex chars (see .env.example)
-S3_ACCESS_KEY=GK000000000000000000000000
-S3_SECRET_KEY=0000000000000000000000000000000000000000000000000000000000000000
+S3_BUCKET=stimmbandlaesion
+S3_ACCESS_KEY=GK000000000000000000000000      # Garage key format, see .env.example
 GARAGE_RPC_SECRET=<openssl rand -hex 32>
 GARAGE_ADMIN_TOKEN=<openssl rand -hex 32>
-S3_BUCKET=stimmbandlaesion
-S3_REGION=us-east-1
 INFERENCE_SERVICE_URL=http://inference:8001
-APP_URL=http://localhost
-CORS_ALLOWED_ORIGINS=http://localhost
-ADMIN_NOTIFICATION_EMAIL=admin@example.com
 DATA_RETENTION_DAYS=3
 ```
 
----
+Full list in [.env.example](.env.example).
+</details>
 
-## Useful Commands
+## Design decisions and trade-offs
 
-```bash
-# View logs for a service
-docker compose logs -f backend
+- **Pre-signed uploads instead of proxying audio through Django.** Recordings are large and many; letting the browser PUT straight to S3 keeps Gunicorn workers free. Cost: an extra `presign → upload → confirm` round trip and a confirm step to avoid orphaned objects.
+- **UUID-in-QR as the patient credential.** Patients are often elderly and on a clinic visit; forcing account creation would kill completion rates. The UUID is unguessable and scoped to a restricted serializer that hides AI results and sensitive fields. Cost: it is a bearer token, so anyone with the link can act as that patient until the workflow completes.
+- **Server-enforced state machine.** All transitions go through one `advance_patient_step()` service, which also stamps dates and triggers inference, so the frontend cannot skip consent or reorder phases.
+- **Celery for inference, not a synchronous call.** Model latency and GPU availability should never block an upload or a page load. Cost: results arrive later, so the UI treats predictions as eventually available.
+- **Self-hosted S3 (Garage) instead of cloud storage.** Patient audio stays on infrastructure under our control, in line with the data-protection requirements. A migration script from the earlier MinIO setup is in [scripts/](scripts/).
+- **Live-demo flow is deliberately separate from the clinical flow.** The clinical path persists everything by design; the demo path stores no audio and no rows, so it has a different data-protection contract and the two are never merged. Details: [docs/research/live-demo-qr-flow.md](docs/research/live-demo-qr-flow.md).
 
-# Run Django management commands
-docker compose exec backend python manage.py <command>
+## Limitations and future work
 
-# Run backend tests
-docker compose exec backend python manage.py test --verbosity=2
+- The model is not bundled: inference is a separate service, and the live-demo inference is currently a stub. Reported model metrics will live with the ML work, not here.
+- CI runs Ruff and the backend test suite; frontend tests (Vitest) are not yet in the pipeline.
+- Garage runs single-node, so there is no storage redundancy beyond backups.
+- Patient access is bearer-token based; short-lived or one-time tokens would be a stronger model.
+- Planned: tighter integration of the ML pipeline with the production inference contract, and published evaluation results.
 
-# Frontend lint
-cd frontend && npm run lint
+## My role and context
 
-# Production build
-docker compose up -d
+<!-- Fill in: lab/chair, supervisor, clinic partner, time frame (repo started April 2026). -->
+Research software built for a clinical voice-analysis study on vocal cord paresis. I designed and built it end to end as the sole committer: backend and API, patient and clinician frontends, storage and inference integration, CI/CD, and deployment (Docker Compose, Nginx, staging/demo/production environments).
+
+## Repository layout
+
 ```
-
----
-
-## Service URLs (dev)
-
-| Service | URL |
-|---|---|
-| Frontend | http://localhost:5173 |
-| Backend API | http://localhost:8000/api/ |
-| Django Admin | http://localhost:8000/admin/ |
-
-## Center & User Management (Admin)
-
-Order matters: create the center before you create the UserProfile.
-
-### Step 0 - Create the Center
-
-Admin -> Zentren -> Zentrum hinzufuegen -> set a name (e.g. `Klinik A`) -> save.
-
-The Zentrum dropdown in the UserProfile form only shows centers that already exist.
-
-### Step 1 - Create the Django user
-
-Go to `http://localhost:8000/admin/` -> Benutzer -> Benutzer hinzufuegen.
-
-Set a username and password, save. On the next screen you do not need to assign Django permissions or superuser status; the `UserProfile` handles role access.
-
-### Step 2 - Create the UserProfile
-
-Still in admin -> Benutzerprofile -> Benutzerprofil hinzufuegen.
-
-- **Benutzer**: the user you just created
-- **Rolle**: `CENTER_USER`
-- **Zentrum**: pick the center you created
-
-Save.
-
-### Step 3 - Log in as that user
-
-Open the frontend at `http://localhost:5173`, log in with the new credentials. The backend will:
-
-- Filter `GET /api/patients/` to only return that center's patients
-- Auto-assign `center=` on `POST /api/patients/` when they create a new patient
-- Block `DELETE` entirely (only `SUPER_ADMIN` can delete)
-
-The `GET /api/me/` endpoint returns `role` and `center_name` so the frontend can determine the logged-in role.
-No code changes are needed; the access control layer is already wired up.
-
----
+backend/     Django project (config/) and the patients app: models, services, tasks, tests
+frontend/    React + Vite SPA (clinician dashboard, patient wizard, live demo)
+nginx/       Reverse proxy config
+garage/      S3 storage config
+scripts/     Storage init and migration helpers
+docs/        Architecture, API endpoints, deployment, backup, center management
+.github/     CI, staging, demo and production deploy workflows
+```
 
 ## Documentation
 
-- [Architecture](docs/architecture.md)
-- [API Endpoints](docs/endpoints.md)
-- [Development Guide](docs/development.md)
-- [Deployment](docs/deployment.md)
-- [Center & User Management](docs/center-management.md) — how to create clinics, assign users, and migrate legacy patients
+[Architecture](docs/architecture.md) · [API endpoints](docs/endpoints.md) · [Development](docs/development.md) · [Deployment](docs/deployment.md) · [Backups](docs/backup.md) · [Center and user management](docs/center-management.md)
+
+## License
+
+No license has been chosen yet; all rights reserved by default. <!-- add LICENSE (e.g. MIT) or state the terms here -->
