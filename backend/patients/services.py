@@ -26,6 +26,7 @@ from typing import IO
 import boto3
 import boto3.session
 import qrcode
+import qrcode.image.svg
 from botocore.config import Config as BotocoreConfig
 from django.conf import settings
 from django.contrib.auth.models import update_last_login
@@ -663,7 +664,8 @@ def check_completeness(patient: Patient) -> dict:
 # PDF Generation
 # =============================================================================
 
-_LOGO_PATH = Path(__file__).resolve().parent / 'assets' / 'mri_tum_logo.png'
+_ASSETS_DIR = Path(__file__).resolve().parent / 'assets'
+_LOGO_PATH = _ASSETS_DIR / 'mri_tum_logo.png'
 # Optional second logo: shown only if the file is present.
 _AG_LOGO_PATH = _LOGO_PATH.with_name('ag_endokrine_chirurgie_logo.png')
 
@@ -682,15 +684,12 @@ def generate_patient_pdf(patient: Patient) -> bytes:
     """
     patient_url = f'{settings.APP_URL}/p/{patient.id}'
 
-    # Generate QR code image
-    qr = qrcode.QRCode(version=1, box_size=10, border=4)
+    # Vector QR code (4-module quiet zone included), sharp at any print size
+    qr = qrcode.QRCode(border=4, image_factory=qrcode.image.svg.SvgPathImage)
     qr.add_data(patient_url)
     qr.make(fit=True)
-    qr_img = qr.make_image(fill_color='black', back_color='white')
-
-    qr_buffer = io.BytesIO()
-    qr_img.save(qr_buffer, format='PNG')
-    qr_data_uri = f'data:image/png;base64,{base64.b64encode(qr_buffer.getvalue()).decode("ascii")}'
+    qr_svg = qr.make_image().to_string()
+    qr_data_uri = f'data:image/svg+xml;base64,{base64.b64encode(qr_svg).decode("ascii")}'
 
     app_url = settings.APP_URL.rstrip('/')
     html = render_to_string(
@@ -701,6 +700,7 @@ def generate_patient_pdf(patient: Patient) -> bytes:
                 _file_to_data_uri(_AG_LOGO_PATH, 'image/png') if _AG_LOGO_PATH.is_file() else None
             ),
             'qr_data_uri': qr_data_uri,
+            'patient_url': patient_url,
             'patient_id': patient.patient_id,
             'access_code_formatted': patient.access_code_formatted,
             'fallback_url': f'{app_url}/code',
@@ -709,7 +709,8 @@ def generate_patient_pdf(patient: Patient) -> bytes:
         },
     )
 
-    return HTML(string=html).write_pdf()
+    # base_url resolves the bundled fonts; PDF/UA adds the tags screen readers need
+    return HTML(string=html, base_url=f'{_ASSETS_DIR.as_uri()}/').write_pdf(pdf_variant='pdf/ua-1')
 
 
 # =============================================================================
