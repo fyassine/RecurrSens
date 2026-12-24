@@ -57,7 +57,7 @@ export default function Day({
               max={isToday ? cards.length : 6}
               name={name}
               moreText={(n) => `+${n} weitere`}
-              className={`grid grid-cols-[repeat(auto-fill,minmax(165px,1fr))] items-start gap-1.5 ${
+              className={`grid grid-cols-1 items-start gap-1.5 @min-[480px]:grid-cols-[repeat(auto-fill,minmax(165px,1fr))] ${
                 isToday ? '' : '@min-[900px]:grid-cols-1'
               }`}
             >
