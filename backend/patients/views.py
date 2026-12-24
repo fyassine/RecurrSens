@@ -36,8 +36,9 @@ from datetime import datetime, timedelta
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.http import HttpResponse
+from django.http import HttpResponse, StreamingHttpResponse
 from django.utils import timezone
+from django.utils.http import content_disposition_header
 from rest_framework import generics, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -1315,19 +1316,22 @@ class AccountInfoView(APIView):
 
 
 class ExportView(APIView):
-    """Export patient data as a ZIP file.
+    """Export the caller's patient data as a ZIP file.
 
     Query params:
         ids: Optional comma-separated list of patient UUIDs to export.
-             When omitted, exports all completed patients.
+             When omitted, exports all patients the caller may see.
+        new: "1" exports only recordings not yet downloaded by the caller's
+             center (super admins share one scope); 204 if there are none.
     """
 
-    permission_classes = [IsSuperAdmin]
+    permission_classes = [HasDashboardRole]
 
     def get(self, request):
         import uuid as _uuid
 
         ids_param = request.query_params.get('ids', '').strip()
+        new_only = request.query_params.get('new') == '1'
         patient_ids = None
 
         if ids_param:
@@ -1342,53 +1346,59 @@ class ExportView(APIView):
                         status=status.HTTP_400_BAD_REQUEST,
                     )
 
-        try:
-            zip_bytes = services.export_patients_zip(patient_ids=patient_ids)
-            today = datetime.now().strftime('%Y-%m-%d')
-
-            if patient_ids and len(patient_ids) == 1:
-                try:
-                    patient = Patient.objects.get(id=patient_ids[0])
-                    filename = f'{patient.patient_id}_export_{today}.zip'
-                except Patient.DoesNotExist:
-                    patient = None
-                    filename = f'patienten_export_{today}.zip'
-            else:
-                patient = None
-                filename = f'patienten_export_{today}.zip'
-
-            response = HttpResponse(zip_bytes, content_type='application/zip')
-            response['Content-Disposition'] = f'attachment; filename="{filename}"'
-            response['X-Export-Filename'] = filename
-
-            # Write audit log entries for all exported patients
-            try:
-                actor_name = request.user.username if request.user.is_authenticated else 'admin'
-                exported_qs = (
-                    Patient.objects.filter(id__in=patient_ids)
-                    if patient_ids
-                    else Patient.objects.all()
+        patients = scope_to_center(Patient.objects.filter(deleted_at__isnull=True), request.user)
+        if patient_ids is not None:
+            patients = patients.filter(id__in=patient_ids)
+            if not patients.exists():
+                return Response(
+                    {'error': 'Keine Patienten gefunden.'},
+                    status=status.HTTP_404_NOT_FOUND,
                 )
-                audit_entries = [
-                    PatientAuditLog(
-                        patient=p,
-                        event_type=PatientAuditLog.EventType.EXPORT,
-                        event='Patientendaten exportiert',
-                        detail=f'Vollständiger Datenexport (ZIP) — {filename}',
-                        files=[],
-                        actor=PatientAuditLog.Actor.ADMIN,
-                        actor_name=actor_name,
-                    )
-                    for p in exported_qs
-                ]
-                PatientAuditLog.objects.bulk_create(audit_entries, ignore_conflicts=True)
-            except Exception:
-                logger.exception('Failed to write export audit log entries')
 
-            return response
+        scope = services.download_scope(request.user)
+        try:
+            selection = services.select_export(patients, scope, new_only)
+            if new_only and not selection:
+                return Response(status=status.HTTP_204_NO_CONTENT)
+            bundle = services.build_export_zip(selection)
         except Exception as e:
             logger.error(f'Export failed: {e}')
             return Response(
                 {'error': 'Export fehlgeschlagen.'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
+
+        if bundle.failures and not bundle.written_ids:
+            bundle.file.close()
+            return Response(
+                {'error': 'Die Aufnahmen konnten nicht geladen werden. Bitte versuchen Sie es erneut.'},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        today = datetime.now().strftime('%Y-%m-%d')
+        if new_only:
+            filename = f'neue_sprachproben_{today}.zip'
+            detail = f'Neue Sprachproben exportiert (ZIP) — {filename}'
+        else:
+            # Named after a patient only if that patient is really in the caller's ZIP.
+            if patient_ids and len(patient_ids) == 1:
+                prefix = f'{services.safe_filename(selection[0][0].patient_id)}_export'
+            else:
+                prefix = 'patienten_export'
+            filename = f'{prefix}_{today}.zip'
+            detail = f'Datenexport (ZIP) — {filename}'
+
+        def on_complete():
+            # A HEAD request transfers nothing.
+            if request.method == 'GET':
+                services.record_download(bundle, scope, request.user, detail)
+
+        response = StreamingHttpResponse(
+            services.ExportStream(bundle.file, on_complete), content_type='application/zip'
+        )
+        response['Content-Length'] = str(bundle.size)
+        response['Content-Disposition'] = content_disposition_header(True, filename)
+        response['X-Export-Filename'] = filename
+        if bundle.failures:
+            response['X-Export-Failed'] = str(bundle.failures)
+        return response

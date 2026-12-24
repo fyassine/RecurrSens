@@ -5,7 +5,7 @@ Ported from the deprecated Next.js app (lib/api.ts):
 - advance_patient_step: Workflow state machine
 - check_completeness: Validates all required data is present
 - generate_patient_pdf: QR code PDF generation
-- export_patients_data: CSV + audio ZIP export
+- build_export_zip: CSV + audio ZIP export
 """
 
 import base64
@@ -16,9 +16,12 @@ import logging
 import math
 import os
 import re
+import tempfile
 import zipfile
+from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
+from typing import IO
 
 import boto3
 import boto3.session
@@ -35,8 +38,17 @@ from django.utils import timezone
 from user_agents import parse as parse_ua
 from weasyprint import HTML
 
-from .models import AudioFile, Center, Exercise, LoginHistory, Patient, RecordingSession
-from .permissions import _get_center, _get_role
+from .models import (
+    AudioFile,
+    Center,
+    Exercise,
+    LoginHistory,
+    Patient,
+    PatientAuditLog,
+    RecordingDownload,
+    RecordingSession,
+)
+from .permissions import SUPER_ADMIN, _get_center, _get_role
 
 logger = logging.getLogger(__name__)
 
@@ -435,8 +447,6 @@ def advance_patient_step(patient: Patient) -> Patient:
 
     # Log status change in PatientAuditLog
     try:
-        from .models import PatientAuditLog
-
         status_labels = {
             'NEW': 'Neu',
             'CONSENT_GIVEN': 'Einwilligung erteilt',
@@ -646,81 +656,133 @@ def _format_date(dt) -> str:
     return ''
 
 
-def export_patients_zip(patient_ids: list | None = None) -> bytes:
+def download_scope(user):
+    """Whose "already downloaded" marks apply: a center's, or None for the super admins."""
+    return None if _get_role(user) == SUPER_ADMIN else _get_center(user)
+
+
+def select_export(patients, scope, new_only: bool) -> list:
     """
-    Export patients as a ZIP containing:
+    Pair each patient with the recordings to export.
+
+    *patients* must already be restricted to what the caller may see. With
+    *new_only*, only recordings not yet downloaded in *scope*, and only patients
+    that have any.
+    """
+    patients = list(patients.prefetch_related('audio_files__session'))
+    selection = [(patient, list(patient.audio_files.all())) for patient in patients]
+    if not new_only:
+        return selection
+    downloaded = set(
+        RecordingDownload.objects.filter(
+            center=scope, audio_file__patient__in=patients
+        ).values_list('audio_file_id', flat=True)
+    )
+    return [
+        (patient, new)
+        for patient, files in selection
+        if (new := [f for f in files if f.pk not in downloaded])
+    ]
+
+
+def safe_filename(value: str) -> str:
+    """Make a pseudonym usable as one path segment: no separators, '..' or control chars."""
+    cleaned = re.sub(r'[\x00-\x1f\x7f-\x9f/\\]', '_', value).replace('..', '_').strip(' .')
+    return cleaned or 'patient'
+
+
+def _unique_name(stem: str, extension: str, used: set) -> str:
+    """`stem.ext`, or `stem_2.ext`, … ; case-insensitive, for macOS and Windows."""
+    name, number = f'{stem}{extension}', 2
+    while name.lower() in used:
+        name, number = f'{stem}_{number}{extension}', number + 1
+    used.add(name.lower())
+    return name
+
+
+@dataclass
+class ExportBundle:
+    file: IO[bytes]  # temporary file holding the ZIP, positioned at its start
+    size: int
+    written_ids: list  # AudioFile ids really contained in the ZIP
+    patients: list  # patients exported: all their recordings did not fail
+    failures: int
+
+
+def build_export_zip(selection: list) -> ExportBundle:
+    """
+    Write the ZIP into a temporary file:
     - metadata.csv: One row per patient with patient-level metadata
-    - {patient_id}/prae_op/: Pre-op audio files
+    - recordings.csv: One row per recording with device and audio telemetry
+    - {patient_id}/prae_op[_{n}]/: Pre-op audio files (n from the second visit on)
     - {patient_id}/post_op_{n}/: Post-op audio files per session
+    - errors.txt: Recordings that could not be fetched, if any
 
-    Args:
-        patient_ids: Optional list of UUID strings. When provided, exports those
-                     specific patients (any status, non-deleted). When None,
-                     exports all non-deleted patients regardless of status.
-
-    Returns ZIP file as bytes.
+    Holds one recording in memory at a time. Marks nothing as downloaded; see
+    record_download.
     """
-    zip_buffer = io.BytesIO()
+    tmp = tempfile.TemporaryFile()
+    try:
+        written_ids, patients, errors = _write_export(tmp, selection)
+        size = tmp.tell()
+        tmp.seek(0)
+    except BaseException:
+        tmp.close()
+        raise
+    return ExportBundle(tmp, size, written_ids, patients, len(errors))
 
-    with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
-        if patient_ids is not None:
-            patients = Patient.objects.filter(
-                id__in=patient_ids,
-                deleted_at__isnull=True,
-            ).prefetch_related('audio_files__session', 'sessions')
-        else:
-            patients = Patient.objects.filter(
-                deleted_at__isnull=True,
-            ).prefetch_related('audio_files__session', 'sessions')
 
-        # Build metadata CSV (one row per patient)
-        csv_buffer = io.StringIO()
-        writer = csv.writer(csv_buffer)
-        writer.writerow(
-            [
-                'PatientenID',
-                'Status',
-                'PraeOP_Datum',
-                'PostOP_Datum',
-                'Anzahl_PraeOP_Aufnahmen',
-                'Anzahl_PostOP_Aufnahmen',
-                'Erstellt_am',
-            ]
-        )
+def _write_export(target, selection: list) -> tuple[list, list, list[str]]:
+    csv_buffer = io.StringIO()
+    writer = csv.writer(csv_buffer)
+    writer.writerow(
+        [
+            'PatientenID',
+            'Status',
+            'PraeOP_Datum',
+            'PostOP_Datum',
+            'Anzahl_PraeOP_Aufnahmen',
+            'Anzahl_PostOP_Aufnahmen',
+            'Erstellt_am',
+        ]
+    )
 
-        # Build recordings CSV (one row per audio recording with device and audio telemetry)
-        recordings_buffer = io.StringIO()
-        rec_writer = csv.writer(recordings_buffer)
-        rec_writer.writerow(
-            [
-                'PatientenID',
-                'Phase',
-                'Sitzungsnummer',
-                'UebungsID',
-                'Dateipfad',
-                'Geraetetyp',
-                'Geraet',
-                'Betriebssystem',
-                'OS_Version',
-                'Browser',
-                'Browser_Version',
-                'Mikrofon',
-                'Abtastrate_Hz',
-                'Kanaele',
-                'Rauschunterdrueckung',
-                'MIME_Typ',
-                'Aufnahmeversuche',
-                'Verworfene_Versuche',
-                'Erstellt_am',
-            ]
-        )
+    recordings_buffer = io.StringIO()
+    rec_writer = csv.writer(recordings_buffer)
+    rec_writer.writerow(
+        [
+            'PatientenID',
+            'Phase',
+            'Sitzungsnummer',
+            'UebungsID',
+            'Dateipfad',
+            'Geraetetyp',
+            'Geraet',
+            'Betriebssystem',
+            'OS_Version',
+            'Browser',
+            'Browser_Version',
+            'Mikrofon',
+            'Abtastrate_Hz',
+            'Kanaele',
+            'Rauschunterdrueckung',
+            'MIME_Typ',
+            'Aufnahmeversuche',
+            'Verworfene_Versuche',
+            'Erstellt_am',
+        ]
+    )
 
-        s3 = get_s3_client()
-        export_time = timezone.now()
-        fetch_errors: list[str] = []
+    s3 = get_s3_client()
+    written_ids: list = []
+    exported: list = []
+    fetch_errors: list[str] = []
+    folders: set = set()
+    paths: set = set()
 
-        for patient in patients:
-            audio_files = list(patient.audio_files.all())
+    with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for patient, audio_files in selection:
+            folder = _unique_name(safe_filename(patient.patient_id), '', folders)
             pre_count = sum(1 for f in audio_files if f.phase == 'PRE_OP')
             post_count = sum(1 for f in audio_files if f.phase == 'POST_OP')
             writer.writerow(
@@ -735,19 +797,18 @@ def export_patients_zip(patient_ids: list | None = None) -> bytes:
                 ]
             )
 
-            # Add audio files under per-patient directories
+            written_before = len(written_ids)
             for audio_file in audio_files:
                 _, ext = os.path.splitext(audio_file.storage_key)
+                session = audio_file.session
+                session_num = session.session_number if session else 1
                 if audio_file.phase == 'PRE_OP':
-                    subdir = 'prae_op'
-                    session_num = 1
-                elif audio_file.session_id is not None:
-                    session_num = audio_file.session.session_number
-                    subdir = f'post_op_{session_num}'
+                    subdir = f'prae_op_{session_num}' if session_num > 1 else 'prae_op'
                 else:
-                    session_num = 1
-                    subdir = 'post_op'
-                zip_path = f'{patient.patient_id}/{subdir}/{audio_file.exercise_id}{ext}'
+                    subdir = f'post_op_{session_num}' if session else 'post_op'
+                zip_path = _unique_name(
+                    f'{folder}/{subdir}/{safe_filename(audio_file.exercise_id)}', ext, paths
+                )
 
                 dev = audio_file.device_info or {}
                 parsed = dev.get('parsed') or {}
@@ -781,29 +842,91 @@ def export_patients_zip(patient_ids: list | None = None) -> bytes:
                 )
 
                 try:
-                    response = s3.get_object(
+                    # Read completely before writing, so no entry is ever partial.
+                    body = s3.get_object(
                         Bucket=settings.S3_BUCKET,
                         Key=audio_file.storage_key,
-                    )
-                    zf.writestr(zip_path, response['Body'].read())
+                    )['Body'].read()
                 except Exception as e:
-                    msg = f'ERROR: {audio_file.storage_key} → {e}'
                     logger.error(
                         f'Failed to fetch audio {audio_file.storage_key} '
                         f'for patient {patient.patient_id}: {e}'
                     )
-                    fetch_errors.append(msg)
+                    fetch_errors.append(f'ERROR: {audio_file.storage_key} → {e}')
+                    continue
+                zf.writestr(zip_path, body)
+                written_ids.append(audio_file.pk)
 
-            patient.last_exported_at = export_time
-            patient.save(update_fields=['last_exported_at'])
+            if not audio_files or len(written_ids) > written_before:
+                exported.append(patient)
 
         zf.writestr('metadata.csv', csv_buffer.getvalue())
         zf.writestr('recordings.csv', recordings_buffer.getvalue())
         if fetch_errors:
             zf.writestr('errors.txt', '\n'.join(fetch_errors))
 
-    zip_buffer.seek(0)
-    return zip_buffer.read()
+    return written_ids, exported, fetch_errors
+
+
+def record_download(bundle: ExportBundle, scope, user, detail: str) -> None:
+    """
+    Mark the exported recordings as downloaded in *scope* and audit the export.
+
+    Call only once the whole ZIP has been handed out. Never raises: the client
+    already has the file.
+    """
+    try:
+        with transaction.atomic():
+            # Skips recordings deleted meanwhile; the lock keeps the rest until commit.
+            existing = AudioFile.objects.select_for_update().filter(pk__in=bundle.written_ids)
+            RecordingDownload.objects.bulk_create(
+                [
+                    RecordingDownload(audio_file_id=pk, center=scope, user=user)
+                    for pk in existing.values_list('pk', flat=True)
+                ],
+                ignore_conflicts=True,
+            )
+            ids = [patient.pk for patient in bundle.patients]
+            Patient.objects.filter(pk__in=ids).update(last_exported_at=timezone.now())
+            PatientAuditLog.objects.bulk_create(
+                PatientAuditLog(
+                    patient_id=pk,
+                    event_type=PatientAuditLog.EventType.EXPORT,
+                    event='Patientendaten exportiert',
+                    detail=detail[: PatientAuditLog._meta.get_field('detail').max_length],
+                    files=[],
+                    actor=PatientAuditLog.Actor.ADMIN,
+                    actor_name=user.get_username(),
+                )
+                for pk in Patient.objects.filter(pk__in=ids).values_list('pk', flat=True)
+            )
+    except Exception:
+        logger.exception('Failed to record the download of %d recordings', len(bundle.written_ids))
+
+
+class ExportStream:
+    """
+    Response body for a ZIP. *on_complete* runs only if every chunk was taken;
+    an aborted transfer stops before that.
+    """
+
+    chunk_size = 64 * 1024
+
+    def __init__(self, file: IO[bytes], on_complete):
+        self.file = file
+        self.on_complete = on_complete
+
+    def __iter__(self):
+        try:
+            while chunk := self.file.read(self.chunk_size):
+                yield chunk
+            self.on_complete()
+        finally:
+            self.close()
+
+    def close(self):
+        # Also called by the response, so an unread body does not leak the file.
+        self.file.close()
 
 
 # =============================================================================

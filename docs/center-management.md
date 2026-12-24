@@ -9,7 +9,7 @@ This guide explains how to create clinical centers (Zentren), create center-scop
 | Role | Can see | Create patients | Advance status / sessions | Edit patient data | Replace a recording | Delete patients | Export / Download | Django Admin |
 |---|---|---|---|---|---|---|---|---|
 | **SUPER_ADMIN** | All patients across all centers | ✅ (chooses the center) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (needs *staff*) |
-| **CENTER_USER** | Only their own center's patients | ✅ (own center) | ✅ | Prä-OP and Post-OP date only | ❌ | ❌ | ❌ | ❌ |
+| **CENTER_USER** | Only their own center's patients | ✅ (own center) | ✅ | Prä-OP and Post-OP date only | ❌ | ❌ | ✅ (own center) | ❌ |
 | no profile | Nothing | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 
 - **Every user needs a `UserProfile`.** Without one they can log in but get no data (`403`). Exception: Django superusers are always SUPER_ADMIN, whatever their profile says.
@@ -105,7 +105,17 @@ If the center name doesn't exist the command will list available centers and exi
 
 ## Step 6 — Verify
 
-Log in as the CENTER_USER account. You should see only the patients assigned to that center. The **Löschen** (delete) and **Exportieren** (export) buttons are hidden for CENTER_USER accounts — these actions are only available to SUPER_ADMIN.
+Log in as the CENTER_USER account. You should see only the patients assigned to that center. Deleting patients is only available to SUPER_ADMIN. CENTER_USERs can download their own center's recordings, either everything or only what is new since their center's last download (see [Downloads](#downloads)).
+
+---
+
+## Downloads
+
+- A CENTER_USER's ZIP only ever contains their own center's patients.
+- "New recordings" means: not yet downloaded by anyone **in the same center**. All SUPER_ADMINs share one separate scope, so an admin download does not affect what a center sees as new, and vice versa.
+- Every successful download marks its recordings (full, selected or new-only). An interrupted or failed one marks nothing, and a recording that could not be fetched stays new (it is listed in `errors.txt`).
+- A re-recording is new again.
+- Migration `0019` marks recordings made before a patient's last export as downloaded for SUPER_ADMINs. For centers, everything starts as new.
 
 ---
 

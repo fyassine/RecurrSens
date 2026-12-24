@@ -524,10 +524,44 @@ export async function getExercises(): Promise<Exercise[]> {
 // Export
 // ---------------------------------------------------------------------------
 
-export async function exportPatients(ids?: string[]): Promise<void> {
+export type ExportResult =
+  | { status: 'empty' }
+  /** `failed`: recordings missing from the ZIP; they are listed in its errors.txt. */
+  | { status: 'ok'; failed: number };
+
+// With `responseType: 'blob'` the error body arrives as a Blob too.
+async function exportError(err: unknown): Promise<Error> {
+  const data = (err as { response?: { data?: unknown } } | null)?.response?.data;
+  if (data instanceof Blob) {
+    try {
+      const body = JSON.parse(await data.text()) as { error?: string; detail?: string };
+      const message = body.error ?? body.detail;
+      if (message) return new Error(message);
+    } catch {
+      // not JSON (e.g. a proxy's HTML error page)
+    }
+  }
+  return new Error('Der Export ist fehlgeschlagen. Bitte versuchen Sie es erneut.');
+}
+
+/**
+ * Downloads the ZIP of all patients in the caller's scope, or of `ids`.
+ * `onlyNew` limits it to recordings the caller's center has not downloaded yet.
+ */
+export async function exportPatients(ids?: string[], onlyNew = false): Promise<ExportResult> {
   const today = new Date().toISOString().slice(0, 10);
-  const params = ids && ids.length > 0 ? { ids: ids.join(',') } : {};
-  const response = await api.get('/export/', { responseType: 'blob', params });
+  const params = {
+    ...(ids && ids.length > 0 ? { ids: ids.join(',') } : {}),
+    ...(onlyNew ? { new: 1 } : {}),
+  };
+  let response;
+  try {
+    response = await api.get('/export/', { responseType: 'blob', params });
+  } catch (err) {
+    throw await exportError(err);
+  }
+  if (response.status === 204) return { status: 'empty' };
+
   const filename =
     response.headers['x-export-filename'] ?? `patienten_export_${today}.zip`;
   const url = URL.createObjectURL(response.data);
@@ -536,6 +570,7 @@ export async function exportPatients(ids?: string[]): Promise<void> {
   a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return { status: 'ok', failed: Number(response.headers['x-export-failed'] ?? 0) };
 }
 
 // ---------------------------------------------------------------------------

@@ -32,7 +32,8 @@ import {
 } from 'lucide-react';
 import type { Patient, PatientStatus } from '../types';
 import { StatusBadge, PostOpSessionBadge } from './Badges';
-import { deletePatient, advancePatient, createSession, downloadPatientPdf, exportPatients } from '../api/client';
+import { deletePatient, advancePatient, createSession, downloadPatientPdf } from '../api/client';
+import { runExport } from '../utils/runExport';
 import { formatDate, formatDateTime, NO_RECORDING_DATE } from '../utils';
 import ConfirmDialog from './ConfirmDialog';
 import { useAppData } from '../context/AppDataContext';
@@ -86,7 +87,8 @@ export default function PatientList({
   const { userRole } = useAppData();
   const canDelete = userRole === 'SUPER_ADMIN';
   const showCenter = userRole === 'SUPER_ADMIN';
-  const canExport = userRole === 'SUPER_ADMIN';
+  // Every role may export its patients; selecting rows serves export and bulk delete.
+  const canExport = userRole !== null;
   const [search, setSearch] = useState('');
   const [orderBy, setOrderBy] = useState<SortKey>('created_at');
   const [order, setOrder] = useState<Order>('desc');
@@ -281,15 +283,21 @@ export default function PatientList({
             </Button>
           )}
           {canExport && onExport && (
-            <Button
-              variant="default"
-              size="xs"
-              leftSection={<Download size={14} />}
-              onClick={onExport}
-              loading={exporting}
+            <Tooltip
+              multiline
+              w={280}
+              label={`Enthält alle Aufnahmen ${exportCount > 0 ? 'der ausgewählten Patienten' : 'aller Patienten'}, auch bereits heruntergeladene – z. B. nach einem unterbrochenen Download.`}
             >
-              {exporting ? 'Exportiere…' : exportCount > 1 ? `Exportieren (${exportCount})` : 'Exportieren'}
-            </Button>
+              <Button
+                variant="default"
+                size="xs"
+                leftSection={<Download size={14} />}
+                onClick={onExport}
+                loading={exporting}
+              >
+                {exporting ? 'Exportiere…' : exportCount > 1 ? `Exportieren (${exportCount})` : 'Exportieren'}
+              </Button>
+            </Tooltip>
           )}
         </div>
 
@@ -305,7 +313,7 @@ export default function PatientList({
           >
             <Table.Thead bg="var(--app-header-bg)">
               <Table.Tr>
-                {canDelete && (
+                {canExport && (
                   <Table.Th style={{ width: 40, textAlign: 'center' }}>
                     <div className="flex justify-center">
                       <Checkbox
@@ -318,7 +326,7 @@ export default function PatientList({
                     </div>
                   </Table.Th>
                 )}
-                {!canDelete && <Table.Th style={{ width: 40 }} />}
+                {!canExport && <Table.Th style={{ width: 40 }} />}
                 <SortHeader label="Patienten-ID" field="patient_id" orderBy={orderBy} order={order} onSort={handleSort} />
                 {showCenter && (
                   <SortHeader label="Zentrum" field="center_code" orderBy={orderBy} order={order} onSort={handleSort} />
@@ -351,7 +359,7 @@ export default function PatientList({
                     bg={selectedIds.has(p.id) || isMenuOpen ? 'var(--mantine-color-brand-light)' : undefined}
                   >
                     <Table.Td onClick={(e) => e.stopPropagation()} style={{ textAlign: 'center' }}>
-                      {canDelete && (
+                      {canExport && (
                         <div className="flex justify-center">
                           <Checkbox
                             size="xs"
@@ -448,7 +456,7 @@ export default function PatientList({
                             {canExport && (
                               <Menu.Item
                                 leftSection={<Download size={14} />}
-                                onClick={() => exportPatients([p.id])}
+                                onClick={() => runExport([p.id])}
                               >
                                 Exportieren
                               </Menu.Item>

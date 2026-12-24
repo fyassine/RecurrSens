@@ -1,7 +1,9 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import axios from 'axios';
-import { Alert, Title, Tooltip } from '@mantine/core';
-import { getPatients, exportPatients } from '../api/client';
+import { Alert, Button, Title, Tooltip } from '@mantine/core';
+import { Download } from 'lucide-react';
+import { getPatients } from '../api/client';
+import { runExport } from '../utils/runExport';
 import type { Patient } from '../types';
 import PatientList, { type DashboardFilter } from '../components/PatientList';
 import AblaufdatenPanel from '../components/AblaufdatenPanel';
@@ -78,6 +80,7 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [exportingNew, setExportingNew] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [activeFilter, setActiveFilter] = useState<DashboardFilter | null>(null);
 
@@ -85,10 +88,19 @@ export default function DashboardPage() {
     setExporting(true);
     try {
       const ids = selectedIds.size > 0 ? [...selectedIds] : undefined;
-      await exportPatients(ids);
-      if (selectedIds.size > 0) setSelectedIds(new Set());
+      if (await runExport(ids) && ids) setSelectedIds(new Set());
     } finally {
       setExporting(false);
+    }
+  };
+
+  // Always everything new in the caller's scope, whatever is filtered or selected.
+  const handleExportNew = async () => {
+    setExportingNew(true);
+    try {
+      await runExport(undefined, true);
+    } finally {
+      setExportingNew(false);
     }
   };
 
@@ -166,11 +178,24 @@ export default function DashboardPage() {
   return (
     <div>
       {/* Page header */}
-      <div className="mb-4 flex items-center justify-between gap-4">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-4">
         <Title order={3} fz={20} fw={600}>
           Patienten
         </Title>
-        {userRole && <CreatePatientDialog onCreated={fetchPatients} buttonSize="sm" />}
+        {userRole && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="light"
+              leftSection={<Download size={16} />}
+              onClick={handleExportNew}
+              loading={exportingNew}
+            >
+              Alle neuen Sprachproben herunterladen
+            </Button>
+            <CreatePatientDialog onCreated={fetchPatients} buttonSize="sm" />
+          </div>
+        )}
       </div>
 
       {roleStatus === 'error' && (

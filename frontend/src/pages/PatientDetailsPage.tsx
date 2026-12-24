@@ -33,7 +33,6 @@ import {
   getApiError,
   getExercises,
   advancePublicPatient,
-  exportPatients,
   reassignAudioFile,
   createSession,
   AUDIO_ACCEPT_ATTR,
@@ -51,6 +50,7 @@ import PatientHistorySidebar from '../components/PatientHistorySidebar';
 import { AiResultPanel, LegacyAiResults } from '../components/AiResultPanel';
 import { useAppData } from '../context/AppDataContext';
 import NoRoleAlert from '../components/NoRoleAlert';
+import { runExport } from '../utils/runExport';
 
 export default function PatientDetailsPage() {
   const { token } = useParams<{ token: string }>();
@@ -196,7 +196,7 @@ function PatientHeader({
   const handleDownload = async () => {
     setDownloading(true);
     try {
-      await exportPatients([patient.id]);
+      await runExport([patient.id]);
     } finally {
       setDownloading(false);
     }
