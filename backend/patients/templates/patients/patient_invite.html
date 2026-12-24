@@ -47,6 +47,17 @@
 
   .brand-row img {
     height: 14mm;
+    max-width: 80mm;
+    object-fit: contain;
+  }
+
+  /* Optional working-group logo: left, clinic logo stays right. */
+  .brand-row.two-logos {
+    justify-content: space-between;
+  }
+
+  .brand-row img.ag-logo {
+    object-position: left center;
   }
 
   /* ---------- 2. TASK HEADING ---------- */
@@ -186,7 +197,10 @@
   <div class="page">
 
     <!-- 1. LOGO -->
-    <div class="brand-row">
+    <div class="brand-row{% if ag_logo_data_uri %} two-logos{% endif %}">
+      {% if ag_logo_data_uri %}
+      <img class="ag-logo" src="{{ ag_logo_data_uri }}" alt="Arbeitsgruppe Endokrine Chirurgie">
+      {% endif %}
       <img src="{{ logo_data_uri }}" alt="Klinikum rechts der Isar · TUM">
     </div>
 
@@ -221,8 +235,8 @@
           {{ app_url }}
         </div>
         <div class="right">
+          TUM Klinikum Rechts der Isar, TU München<br>
           Klinik und Poliklinik für Chirurgie<br>
-          Klinikum rechts der Isar &middot; Technische Universität München<br>
           Ismaninger Str. 22 &middot; 81675 München
         </div>
       </div>

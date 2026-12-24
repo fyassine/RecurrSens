@@ -477,6 +477,8 @@ def check_completeness(patient: Patient) -> dict:
 # =============================================================================
 
 _LOGO_PATH = Path(__file__).resolve().parent / 'assets' / 'mri_tum_logo.png'
+# Optional second logo: shown only if the file is present.
+_AG_LOGO_PATH = _LOGO_PATH.with_name('ag_endokrine_chirurgie_logo.png')
 
 
 def _file_to_data_uri(path: Path, mime: str) -> str:
@@ -508,6 +510,9 @@ def generate_patient_pdf(patient: Patient) -> bytes:
         'patients/patient_invite.html',
         {
             'logo_data_uri': _file_to_data_uri(_LOGO_PATH, 'image/png'),
+            'ag_logo_data_uri': (
+                _file_to_data_uri(_AG_LOGO_PATH, 'image/png') if _AG_LOGO_PATH.is_file() else None
+            ),
             'qr_data_uri': qr_data_uri,
             'patient_id': patient.patient_id,
             'access_code_formatted': patient.access_code_formatted,
