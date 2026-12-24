@@ -1,6 +1,6 @@
 """0021/0022: existing sessions get a visit type and completion state, no planned dates."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
@@ -9,7 +9,7 @@ from django.test import TransactionTestCase
 BEFORE = ('patients', '0020_remove_expiry')
 AFTER = ('patients', '0022_visit_schedule_data')
 
-T0 = datetime(2026, 5, 1, 12, tzinfo=timezone.utc)
+T0 = datetime(2026, 5, 1, 12, tzinfo=UTC)
 
 
 def day(n):
