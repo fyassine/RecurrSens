@@ -309,6 +309,12 @@ class Patient(models.Model):
         verbose_name='Zuletzt exportiert am',
         help_text='Zeitpunkt des letzten ZIP-Exports',
     )
+    release_hidden_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name='Freischaltung ausgeblendet am',
+        help_text='Nicht mehr in der Zeitleiste vorgeschlagen',
+    )
 
     class Meta:
         ordering = ['-created_at']
@@ -469,6 +475,8 @@ class RecordingSession(models.Model):
     started_at = models.DateTimeField(null=True, blank=True, verbose_name='Begonnen am')
     completed_at = models.DateTimeField(null=True, blank=True, verbose_name='Abgeschlossen am')
     skipped_at = models.DateTimeField(null=True, blank=True, verbose_name='Übersprungen am')
+    # Only takes the visit off the dashboard timeline; the schedule is unaffected.
+    hidden_at = models.DateTimeField(null=True, blank=True, verbose_name='Ausgeblendet am')
 
     # --- AI results for the recordings of this visit only ---
     prediction = models.CharField(

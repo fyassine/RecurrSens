@@ -17,6 +17,15 @@ export function diffDays(from: string, to: string): number {
   return Math.round((toUtc(to) - toUtc(from)) / DAY_MS);
 }
 
+export function isWeekend(day: string): boolean {
+  return [0, 6].includes(new Date(toUtc(day)).getUTCDay());
+}
+
+/** The Monday of the day's week. */
+export function startOfWeek(day: string): string {
+  return addDays(day, -((new Date(toUtc(day)).getUTCDay() + 6) % 7));
+}
+
 function format(day: string, options: Intl.DateTimeFormatOptions): string {
   return new Date(toUtc(day)).toLocaleDateString('de-DE', { ...options, timeZone: 'UTC' });
 }

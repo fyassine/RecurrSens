@@ -1,14 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, screen } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { renderWithProviders } from '../../test/render';
 import { appData } from '../../test/appData';
 import { currentVisit, patient } from '../../test/patients';
 import { entry } from '../../test/visits';
 import { AppDataContext } from '../../context/AppDataContext';
-import { getCenters, getPatients, getTimeline, releasePostOp, type UserRole } from '../../api/client';
-import { addDays, todayInBerlin } from '../../lib/days';
+import { getCenters, getPatients, getTimeline, releasePostOp, hideFromTimeline, type UserRole } from '../../api/client';
+import { addDays, formatShortDay, todayInBerlin } from '../../lib/days';
+import type { Timeline, TimelineEntry } from '../../types';
 import DashboardPage from '../../pages/DashboardPage';
+import { UNDO_MS } from './weekPlan/useHideCards';
 
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),
@@ -16,6 +18,7 @@ vi.mock('../../api/client', async (importOriginal) => ({
   getCenters: vi.fn(),
   getTimeline: vi.fn(),
   releasePostOp: vi.fn(),
+  hideFromTimeline: vi.fn(),
 }));
 
 const today = todayInBerlin();
@@ -56,54 +59,118 @@ beforeEach(() => {
   });
 });
 
-describe('dashboard week plan', () => {
-  it('puts overdue first, keeps cards short and asks before a release', async () => {
-    vi.mocked(getTimeline).mockResolvedValue({
-      today,
-      center: null,
-      entries: [
-        entry({ session_id: 's1', patient_id: 'MRI_0004', planned_date: today, state: 'OPEN' }),
-        entry({
-          session_id: 's2',
-          patient: 'p2',
-          patient_id: 'MRI_0005',
-          planned_date: addDays(today, -3),
-          state: 'OVERDUE',
-        }),
+const visitOn = (id: string, offset: number, extra: Partial<TimelineEntry> = {}) =>
+  entry({ session_id: `${id}-${offset}`, patient: id, patient_id: id, planned_date: addDays(today, offset), ...extra });
+
+const releaseOf = (id: string) => ({ patient: id, patient_id: id, patient_number: null, pre_op_date: null });
+
+function withTimeline(entries: TimelineEntry[], to_release: Timeline['to_release'] = []) {
+  vi.mocked(getTimeline).mockResolvedValue({ today, center: null, entries, to_release });
+}
+
+const dayName = (offset: number) => new RegExp(`, ${formatShortDay(addDays(today, offset)).replace(/\./g, '\\.')}$`);
+const todayColumn = () => screen.findByRole('region', { name: /^Heute, / });
+const many = (count: number, offset: number) =>
+  Array.from({ length: count }, (_, i) => visitOn(`MRI_01${String(i).padStart(2, '0')}`, offset));
+
+/** Pages forward until the day is shown. */
+async function goTo(offset: number) {
+  await todayColumn();
+  while (!screen.queryByRole('region', { name: dayName(offset) })) {
+    fireEvent.click(screen.getByRole('button', { name: 'Nächste Woche' }));
+  }
+  return screen.getByRole('region', { name: dayName(offset) });
+}
+
+describe('dashboard week calendar', () => {
+  it('shows a week of seven days with overdue, today and releases under today', async () => {
+    withTimeline(
+      [
+        visitOn('MRI_0004', 0, { state: 'OPEN' }),
+        visitOn('MRI_0005', -3, { state: 'OVERDUE' }),
+        visitOn('MRI_0005', -2, { state: 'OVERDUE', label: 'POD 2' }),
       ],
-      to_release: [{ patient: waiting.id, patient_id: 'MRI_0002', patient_number: '0002', pre_op_date: '2026-01-01' }],
-    });
+      [releaseOf('MRI_0002')],
+    );
     show();
-    const open = await screen.findByRole('button', { name: /^MRI_0004 öffnen, .*offen, Zeitfenster/ });
-    const late = screen.getByRole('button', { name: /^MRI_0005 öffnen, .*überfällig seit 3 Tagen/ });
-    expect(late.compareDocumentPosition(open) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    for (const card of screen.getAllByRole('group', { name: /^MRI_/ })) {
-      expect(card).not.toHaveTextContent(/Zeitfenster|bis|–|offen|geplant|seit/);
-    }
-    // One link in the board, one in the table below.
-    expect(screen.getAllByRole('link', { name: 'MRI_0002' })).toHaveLength(2);
-    // Only the board releases.
+    const now = await todayColumn();
+    const calendar = screen.getByRole('list', { name: 'Wochenkalender' });
+    expect(within(calendar).getAllByRole('heading', { level: 3 })).toHaveLength(7);
+    const names = within(now).getAllByRole('link').map((a) => a.textContent);
+    expect(names).toEqual(['MRI_0005', 'MRI_0004', 'MRI_0002']);
+    expect(now).toHaveTextContent('POD 1, POD 2');
+    expect(now).toHaveTextContent('seit 3 Tagen überfällig');
+    expect(now).toHaveTextContent('bis heute');
+    const link = within(now).getByRole('link', { name: /^MRI_0005, .*überfällig seit 3 Tagen.*außerdem POD 2/ });
+    expect(link).toHaveAttribute('href', '/details/MRI_0005');
+  });
+
+  it('says when today is free and has nothing to page to', async () => {
+    withTimeline([]);
+    show();
+    expect(await todayColumn()).toHaveTextContent('Heute keine Termine');
+    expect(screen.getByRole('button', { name: 'Vorherige Woche' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Nächste Woche' })).toBeDisabled();
+  });
+
+  it("releases from the patient's own card and asks first", async () => {
+    show();
+    const now = await todayColumn();
+    expect(now).toHaveTextContent(/wartet \d+ Tage/);
+    expect(within(now).getByRole('link', { name: /^MRI_0002, Prä-OP vom 01\.01\./ })).toBeInTheDocument();
+    // Only the calendar releases, not the table below, and only patients who can be.
     expect(screen.getAllByRole('button', { name: /freischalten/i })).toHaveLength(1);
     await releaseAsksFirst();
   });
 
-  it('expands and collapses a stack', async () => {
-    const ids = ['MRI_0100', 'MRI_0101', 'MRI_0102'];
-    vi.mocked(getTimeline).mockResolvedValue({
-      today,
-      center: null,
-      entries: ids.map((id) => entry({ session_id: id, patient: id, patient_id: id, planned_date: today })),
-      to_release: [],
-    });
+  it('folds nothing away today', async () => {
+    withTimeline(many(9, 0), [releaseOf('MRI_0002')]);
     show();
-    const more = await screen.findByRole('button', { name: /^\+1 weitere/ });
-    const last = /^MRI_0102 öffnen/;
-    expect(more).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByRole('button', { name: last })).not.toBeInTheDocument();
-    fireEvent.click(more);
-    expect(screen.getByRole('button', { name: last })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /^Weniger anzeigen/ }));
-    expect(screen.queryByRole('button', { name: last })).not.toBeInTheDocument();
+    expect(within(await todayColumn()).getAllByRole('link')).toHaveLength(10);
+  });
+
+  it('pages to later weeks, folds a long day there, and comes back', async () => {
+    withTimeline(many(8, 20));
+    show();
+    const later = await goTo(20);
+    expect(within(later).getAllByRole('link')).toHaveLength(6);
+    fireEvent.click(within(later).getByRole('button', { name: /^\+2 weitere/ }));
+    expect(within(later).getAllByRole('link')).toHaveLength(8);
+    expect(screen.getByRole('button', { name: 'Nächste Woche' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Heute' }));
+    expect(await todayColumn()).toBeInTheDocument();
+  });
+
+  it('marks an already open future visit', async () => {
+    withTimeline([visitOn('MRI_0006', 1, { state: 'OPEN' })]);
+    show();
+    expect(await goTo(1)).toHaveTextContent('offen');
+  });
+
+  it('closes a card only after the undo time, and can be undone', async () => {
+    vi.mocked(hideFromTimeline).mockResolvedValue();
+    const view = show();
+    await todayColumn();
+    vi.useFakeTimers();
+    try {
+      const close = () => fireEvent.click(screen.getByRole('button', { name: 'MRI_0004 aus der Zeitleiste entfernen' }));
+      close();
+      fireEvent.click(screen.getByRole('button', { name: 'MRI_0004 wieder anzeigen' }));
+      act(() => vi.advanceTimersByTime(UNDO_MS));
+      expect(hideFromTimeline).not.toHaveBeenCalled();
+
+      close();
+      await act(async () => vi.advanceTimersByTime(UNDO_MS));
+      expect(hideFromTimeline).toHaveBeenCalledExactlyOnceWith('p1', ['s1']);
+      expect(screen.queryByRole('link', { name: /^MRI_0004,/ })).not.toBeInTheDocument();
+
+      // Leaving before the time is over still saves it.
+      fireEvent.click(screen.getByRole('button', { name: 'MRI_0002 aus der Zeitleiste entfernen' }));
+      view.unmount();
+      expect(hideFromTimeline).toHaveBeenLastCalledWith(waiting.id, undefined);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // The center a super admin starts on and remembers (useCenterTimeline).

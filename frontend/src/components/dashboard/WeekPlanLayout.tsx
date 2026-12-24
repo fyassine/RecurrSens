@@ -6,10 +6,9 @@ import type { Timeline } from '../../types';
 import ReleasePostOpDialog from '../ReleasePostOpDialog';
 import FilteredTable from './FilteredTable';
 import type { LayoutProps } from './types';
-import LaterList from './weekPlan/LaterList';
-import TimelineBoard from './weekPlan/TimelineBoard';
+import PlanTimeline from './weekPlan/Timeline';
 
-/** The coming two weeks as a board, above the patient table. */
+/** What is due now and in the coming two weeks, above the patient table. */
 export default function WeekPlanLayout(props: LayoutProps) {
   return (
     <>
@@ -20,7 +19,7 @@ export default function WeekPlanLayout(props: LayoutProps) {
 }
 
 function WeekPlan({ patients, loading, refreshKey, onChanged }: LayoutProps) {
-  // Held here so that reloading the board does not unmount the dialog.
+  // Held here so that reloading the plan does not unmount the dialog.
   const [releaseFor, setReleaseFor] = useState<ReleasePlanCard | null>(null);
   const { userRole, isSuperAdmin, options, centersError, center, setCenter, key, resolving, current } =
     useCenterTimeline(patients, refreshKey, { ready: !loading });
@@ -51,7 +50,7 @@ function WeekPlan({ patients, loading, refreshKey, onChanged }: LayoutProps) {
 
   return (
     <div className="@container mb-3">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+      <div className="mb-2 flex flex-wrap items-center gap-3">
         <h2 className="section-title m-0">Wochenplan</h2>
         {isSuperAdmin && (
           <Select
@@ -83,11 +82,5 @@ function WeekPlan({ patients, loading, refreshKey, onChanged }: LayoutProps) {
 }
 
 function Board({ timeline, onRelease }: { timeline: Timeline; onRelease: (card: ReleasePlanCard) => void }) {
-  const plan = buildWeekPlan(timeline);
-  return (
-    <div className="@container min-w-0">
-      <TimelineBoard plan={plan} onRelease={onRelease} />
-      <LaterList cards={plan.later} onRelease={onRelease} />
-    </div>
-  );
+  return <PlanTimeline plan={buildWeekPlan(timeline)} onRelease={onRelease} />;
 }

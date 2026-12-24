@@ -161,6 +161,7 @@ def timeline_entries(center) -> list:
             phase=POST_OP,
             completed_at__isnull=True,
             skipped_at__isnull=True,
+            hidden_at__isnull=True,
             planned_date__isnull=False,
             patient__deleted_at__isnull=True,
             patient__center=center,
@@ -197,7 +198,9 @@ def timeline_entries(center) -> list:
 def release_entries(center) -> list:
     """Patients of one center (None: without a center) whose post-op can be released."""
     patients = (
-        Patient.objects.filter(deleted_at__isnull=True, center=center)
+        Patient.objects.filter(
+            deleted_at__isnull=True, release_hidden_at__isnull=True, center=center
+        )
         .exclude(status__in=BEFORE_PRE_OP_DONE)
         .prefetch_related('sessions', 'audio_files', 'exercise_skips')
     )
@@ -452,10 +455,18 @@ def move_visit(patient, visit, planned: date, days_before=None, days_after=None)
     for field, value in _dates(planned, before, after).items():
         setattr(visit, field, value)
     visit.date_fixed = True
+    visit.hidden_at = None
     if patient_state(visit) == 'TOO_EARLY':
         visit.started_at = None
     visit.save(
-        update_fields=['planned_date', 'window_start', 'window_end', 'started_at', 'date_fixed']
+        update_fields=[
+            'planned_date',
+            'window_start',
+            'window_end',
+            'started_at',
+            'date_fixed',
+            'hidden_at',
+        ]
     )
     plan_following(patient, visit)
     sync_status(patient)
