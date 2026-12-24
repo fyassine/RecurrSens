@@ -236,6 +236,7 @@ class InferenceDispatchTest(_InferenceTestCase):
         self._advance()
         pre_key = self._record('pre')
         self._advance()
+        services.release_post_op(self.patient, 'admin')
         self._advance()
         post_key = self._record('post')
         self._advance()
@@ -250,7 +251,7 @@ class InferenceDispatchTest(_InferenceTestCase):
         self.assertEqual(self._sent_keys()[::2], [[pre_key], [post_key], [follow_up_key]])
         self.assertEqual(
             list(
-                self.patient.sessions.exclude(visit_type='POD_2')
+                self.patient.sessions.exclude(visit_type__in=['POD_2', 'POD_7'])
                 .order_by('phase', 'session_number')
                 .values_list('visit_type', 'prediction')
             ),

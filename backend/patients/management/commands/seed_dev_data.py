@@ -137,8 +137,7 @@ class Command(BaseCommand):
             visit.completed_at = timezone.now()
             visit.save(update_fields=['completed_at'])
             if patient.status == Patient.Status.PRE_OP_DONE:
-                schedule.schedule_next(patient, visit, done=timezone.localdate())
-                return
+                return  # waiting for the operation
             today = timezone.localdate()
             RecordingSession.objects.filter(patient=patient, phase='POST_OP').update(
                 visit_type=RecordingSession.VisitType.POD_1,
@@ -147,6 +146,7 @@ class Command(BaseCommand):
                 window_end=today + timedelta(days=1),
                 started_at=timezone.now(),
             )
+            schedule.plan_following(patient, patient.sessions.get(visit_type='POD_1'))
 
     def _seed_recordings(self) -> int:
         """Upload tiny WAV files to storage and create matching AudioFile rows."""

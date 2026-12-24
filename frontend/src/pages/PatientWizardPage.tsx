@@ -11,13 +11,14 @@ import WaitingScreen from '../components/wizard/WaitingScreen';
 import CompletedScreen from '../components/wizard/CompletedScreen';
 import FeedbackScreen from '../components/wizard/FeedbackScreen';
 
-type Screen = 'FEEDBACK' | 'LANDING' | 'RECORDING' | 'START' | 'TOO_EARLY' | 'DONE';
+type Screen = 'FEEDBACK' | 'LANDING' | 'RECORDING' | 'START' | 'TOO_EARLY' | 'SURGERY' | 'DONE';
 
 function screenFor(patient: PatientPublic, feedbackGiven: boolean): Screen {
   const { status, visit } = patient;
   if (patient.feedback_due && !feedbackGiven) return 'FEEDBACK';
   if (status === 'NEW') return 'LANDING';
   if (status === 'CONSENT_GIVEN') return 'RECORDING';
+  if (patient.waiting_for_surgery) return 'SURGERY';
   if (!visit) return 'DONE';
   if (visit.state === 'TOO_EARLY') return 'TOO_EARLY';
   return visit.started ? 'RECORDING' : 'START';
@@ -161,6 +162,8 @@ export default function PatientWizardPage() {
         );
       case 'TOO_EARLY':
         return <WaitingScreen visit={visit!} justFinished={justFinished} />;
+      case 'SURGERY':
+        return <WaitingScreen visit={null} justFinished={justFinished} />;
       case 'DONE':
         return <CompletedScreen />;
     }

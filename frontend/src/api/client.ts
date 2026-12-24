@@ -249,6 +249,12 @@ export async function createSession(
   return data;
 }
 
+/** Today becomes POD 1; the server plans POD 2 and POD 7 from it. */
+export async function releasePostOp(patientId: string): Promise<PatientDetail> {
+  const { data } = await api.post(`/patients/${patientId}/release-post-op/`);
+  return data;
+}
+
 export async function rescheduleSession(
   patientId: string,
   sessionId: string,

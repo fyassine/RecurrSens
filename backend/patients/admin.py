@@ -195,6 +195,7 @@ class RecordingSessionAdmin(PatientLockMixin, admin.ModelAdmin):
         'ai_reasoning',
         'ai_analyzed_at',
         'visit_type',
+        'date_fixed',
         'planned_date',
         'window_start',
         'window_end',

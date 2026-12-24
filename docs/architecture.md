@@ -180,17 +180,18 @@ Each `RecordingSession` is one visit. The rules live in `patients/schedule.py`. 
 | Visit | Created when | Planned day | Window |
 | :--- | :--- | :--- | :--- |
 | Prä-OP | the patient is created | none | always open |
-| POD 1 | pre-op is completed | next day | planned day to +1 |
-| POD 2 | POD 1 is completed | next day | planned day to +1 |
-| POD 7 | POD 2 is completed | 6 days after the POD 1 recording | -1 / +2 days |
+| POD 1 | staff release post-op | the day of the release | planned day to +1 |
+| POD 2 | with POD 1 | 1 day after POD 1 | planned day to +1 |
+| POD 7 | with POD 1 | 6 days after POD 1 | -1 / +2 days |
 | Weitere Aufnahme n | staff add it | chosen by staff | -1 / +2 days, adjustable |
 | Post-OP n (`LEGACY`) | before the schedule existed | none | always open |
 
-* A visit planned by a completion never opens on the day of that completion, so scanning the code again on the pre-op day cannot record POD 1. If POD 2 was recorded late, POD 7 moves back accordingly.
+* **Release:** nobody enters a surgery date. After pre-op nothing is planned and the patient waits for the operation (`waiting_for_surgery`). "Post-OP freischalten" makes today POD 1 and plans POD 2 and POD 7. It is offered while nothing was recorded after the operation (`schedule.can_release`); an empty undated visit from before the schedule is skipped by it. The surgery date shown to staff is derived: the first POD visit minus its number of days.
+* **Recordings correct the plan** (`schedule.plan_following`): POD 2 and POD 7 count from the day POD 1 was really recorded, and never open on the day of the POD visit before them. Visits already started, or whose date staff set (`date_fixed`), do not move.
 * **Active visit** (`schedule.active_visit`, the only place that decides): the started one, else the open one with the earliest planned day. Recordings, skips and completion from the patient link go only there. The AI gets the id of exactly the completed visit.
 * **Too early:** the patient link is refused. **Too late:** recording stays possible; the visit is marked late.
-* **Staff** can move an open visit (the window keeps its offsets), skip it (the next one is counted from the planned day), complete it, add visits, and upload recordings at any time.
-* Patients created as already post-operative start with POD 1, 2 or 7 today; the chain continues from there.
+* **Staff** can move an open visit (the window keeps its offsets), skip it (the others keep their dates), complete it, add visits, and upload recordings at any time.
+* Patients created as already post-operative start with POD 1, 2 or 7 today; the later ones are planned from it.
 * Post-op visits from before the schedule stay `LEGACY` and plan nothing. Staff can start the schedule for these patients.
 * Feedback is requested once, after POD 7.
 
@@ -229,6 +230,7 @@ Access tokens expire after 2 hours; refresh tokens after 7 days and are rotated 
 | PATCH | `/api/patients/{id}/` | Update patient fields |
 | DELETE | `/api/patients/{id}/` | Delete patient and S3 files |
 | POST | `/api/patients/{id}/advance/` | Advance workflow step (ignores the visit window) |
+| POST | `/api/patients/{id}/release-post-op/` | Release post-op: today is POD 1 |
 | POST | `/api/patients/{id}/sessions/` | Plan a visit |
 | POST | `/api/patients/{id}/sessions/{sid}/reschedule/`, `skip/`, `complete/` | Move, skip or complete a visit |
 | GET | `/api/timeline/` | Open visits of one center |

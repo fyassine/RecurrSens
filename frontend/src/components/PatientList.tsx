@@ -30,7 +30,8 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import type { Patient } from '../types';
-import { StatusBadge, VisitBadge } from './Badges';
+import { PatientVisitBadge } from './Badges';
+import ReleasePostOpDialog from './ReleasePostOpDialog';
 import { ScheduleVisitDialog } from './VisitDialogs';
 import { isOpenState, isPreOpDone } from '../lib/visits';
 import { deletePatient, downloadPatientPdf } from '../api/client';
@@ -93,6 +94,7 @@ export default function PatientList({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Patient | null>(null);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [releaseFor, setReleaseFor] = useState<Patient | null>(null);
   const [scheduleFor, setScheduleFor] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
@@ -340,7 +342,7 @@ export default function PatientList({
                     )}
                     <Table.Td className="tabular-nums" style={{ whiteSpace: 'nowrap' }}>{formatDate(p.created_at)}</Table.Td>
                     <Table.Td>
-                      <PatientStatusCell patient={p} />
+                      <PatientStatusCell patient={p} onRelease={() => setReleaseFor(p)} />
                     </Table.Td>
                     <Table.Td
                       className="tabular-nums"
@@ -417,7 +419,7 @@ export default function PatientList({
                             <ExternalLink size={14} />
                           </ActionIcon>
                         </Tooltip>
-                        {isPreOpDone(p.status) && !p.deleted_at && !(p.current_visit && isOpenState(p.current_visit.state)) && (
+                        {isPreOpDone(p.status) && !p.can_release_post_op && !p.deleted_at && !(p.current_visit && isOpenState(p.current_visit.state)) && (
                           <Tooltip label="Termin planen">
                             <ActionIcon
                               aria-label="Termin planen"
@@ -549,6 +551,14 @@ export default function PatientList({
         </div>
       </div>
 
+      {releaseFor && (
+        <ReleasePostOpDialog
+          patient={releaseFor}
+          onClose={() => setReleaseFor(null)}
+          onDone={onRefresh}
+        />
+      )}
+
       {scheduleFor && (
         <ScheduleVisitDialog
           patientId={scheduleFor}
@@ -583,14 +593,21 @@ export default function PatientList({
   );
 }
 
-function PatientStatusCell({ patient }: { patient: Patient }) {
-  const visit = patient.current_visit;
+function PatientStatusCell({ patient, onRelease }: { patient: Patient; onRelease: () => void }) {
   return (
     <span className="inline-flex items-center gap-2">
-      {visit ? (
-        <VisitBadge state={visit.state} label={visit.label} plannedDate={visit.planned_date} />
-      ) : (
-        <StatusBadge status={patient.status} />
+      <PatientVisitBadge patient={patient} />
+      {patient.can_release_post_op && (
+        <Button
+          size="compact-xs"
+          variant="light"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRelease();
+          }}
+        >
+          Post-OP freischalten
+        </Button>
       )}
       {patient.deleted_at && (
         <span className="text-xs font-semibold text-[var(--app-danger)]">Gelöscht</span>

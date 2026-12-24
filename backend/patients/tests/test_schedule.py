@@ -147,6 +147,13 @@ class _Base(TestCase):
         self.record_all()
         self.assertEqual(self.advance().status_code, 200)
 
+    def release(self, day=12, patient=None):
+        """Staff release post-op on *day* of January, which becomes POD 1."""
+        self.clock.day(day)
+        response = self.staff.post(self.url('release-post-op/', patient))
+        self.assertEqual(response.status_code, 200, response.data)
+        return response
+
     def run_visit(self):
         """Start the active visit, record everything, complete it."""
         response = self.advance()
@@ -174,17 +181,22 @@ class ChainTest(_Base):
 
         self.finish_pre_op()
         self.assertEqual(self.status(), 'PRE_OP_DONE')
-        self.assertEqual(self.dates('POD_1'), (jan(12), jan(12), jan(13)))
 
-        # Scanning again and tapping again on the pre-op day changes nothing.
+        # Nothing is planned until staff release it, however long surgery takes.
+        self.clock.day(12)
         data = self.public()
-        self.assertEqual((data['visit']['label'], data['visit']['state']), ('POD 1', 'TOO_EARLY'))
+        self.assertIsNone(data['visit'])
+        self.assertTrue(data['waiting_for_surgery'])
         self.assertEqual(data['completed_exercise_ids'], [])
         for _ in range(2):
-            self.assertRefused(self.advance(), 'too_early')
+            self.assertRefused(self.advance(), 'no_visit')
         self.assertEqual(self.status(), 'PRE_OP_DONE')
 
-        self.clock.day(12)
+        self.release(12)
+        self.assertFalse(self.public()['waiting_for_surgery'])
+        self.assertEqual(self.dates('POD_1'), (jan(12), jan(12), jan(13)))
+        self.assertEqual(self.dates('POD_2'), (jan(13), jan(13), jan(14)))
+        self.assertEqual(self.dates('POD_7'), (jan(18), jan(17), jan(20)))
         self.assertEqual(self.advance().status_code, 200)
         self.assertEqual(self.status(), 'POST_OP_STARTED')
         self.assertRefused(self.advance(), 'incomplete')  # double tap
@@ -225,12 +237,14 @@ class ChainTest(_Base):
 
     def test_late_visits_move_the_chain(self):
         self.finish_pre_op()
+        self.release()
         self.clock.day(16)
         self.assertEqual(self.public()['visit']['state'], 'LATE')
         self.run_visit()
         pod1 = self.visit('POD_1')
         self.assertTrue(schedule.is_late(pod1))
         self.assertEqual(self.dates('POD_2'), (jan(17), jan(17), jan(18)))
+        self.assertEqual(self.dates('POD_7'), (jan(22), jan(21), jan(24)))
 
         # POD 2 so late that POD 7 (from POD 1: Jan 22) would already be over.
         self.clock.day(30)
@@ -239,15 +253,104 @@ class ChainTest(_Base):
 
     def test_completion_earlier_than_planned_never_opens_the_same_day(self):
         self.finish_pre_op()
+        self.release(11)
+        self.move('POD_1', '2027-01-14')
         self.staff_post('advance/')  # staff ignore the window
         self.staff_post('advance/')
         self.assertEqual(self.dates('POD_2'), (jan(12), jan(12), jan(13)))
         self.assertRefused(self.advance(), 'too_early')
 
+    def move(self, visit_type, day, **body):
+        url = f'sessions/{self.visit(visit_type).pk}/reschedule/'
+        response = self.staff_post(url, {'planned_date': day, **body})
+        self.assertEqual(response.status_code, 200, response.data)
+
+    def test_release_rules(self):
+        def release(client=None):
+            return self.staff_post('release-post-op/', client=client).status_code
+
+        def flags():
+            row = self.staff.get('/api/patients/').data[0]
+            return row['can_release_post_op'], row['waiting_for_surgery']
+
+        self.assertEqual((release(), flags()), (400, (False, False)))  # pre-op not finished
+        self.finish_pre_op()
+        self.assertEqual(flags(), (True, True))
+        self.assertIsNone(self.staff.get(self.url()).data['surgery_date'])
+        self.assertEqual(release(self._client(self.other_user)), 404)
+        self.assertEqual(release(self.link), 401)
+        self.assertFalse(self.patient.sessions.filter(phase='POST_OP').exists())
+
+        self.clock.day(25)  # surgery two weeks later: nothing was ever overdue
+        response = self.staff_post('release-post-op/')
+        self.assertEqual(response.data['surgery_date'], '2027-01-24')
+        self.assertEqual(response.data['current_visit']['state'], 'OPEN')
+        self.assertEqual((release(), flags()), (400, (False, False)))  # a second click
+        self.assertEqual(self.patient.sessions.count(), 4)
+        entry = PatientAuditLog.objects.get(event='Post-OP freigeschaltet')
+        self.assertEqual(
+            (entry.actor_name, entry.detail),
+            ('user_a', 'POD 1: 25.01.2027, POD 2: 26.01.2027, POD 7: 31.01.2027'),
+        )
+
+    def _legacy(self):
+        patient = Patient.objects.create(
+            patient_id='LEG', status='POST_OP_STARTED', center=self.center
+        )
+        visit = RecordingSession.objects.create(
+            patient=patient, phase='POST_OP', session_number=1, started_at=self.clock.now
+        )
+        return patient, visit
+
+    def test_release_replaces_an_empty_visit_from_before_the_schedule(self):
+        patient, old = self._legacy()
+        self.assertFalse(self.staff.get(self.url(patient=patient)).data['waiting_for_surgery'])
+        self.release(12, patient)
+        old.refresh_from_db()
+        self.assertIsNotNone(old.skipped_at)
+        self.assertEqual(Patient.objects.get(pk=patient.pk).status, 'PRE_OP_DONE')
+        self.assertEqual(self.public(patient)['visit']['label'], 'POD 1')
+
+    def test_no_release_once_something_was_recorded_after_the_operation(self):
+        patient, old = self._legacy()
+        url = self.url('release-post-op/', patient)
+        for session in (old, None):
+            audio = AudioFile.objects.create(
+                patient=patient, session=session, phase='POST_OP', exercise_id='a_n', storage_key='k'
+            )
+            self.assertEqual(self.staff.post(url).status_code, 400)
+            audio.delete()
+        RecordingSession.objects.filter(pk=old.pk).update(completed_at=self.clock.now)
+        self.assertEqual(self.staff.post(url).status_code, 400)
+        self.assertEqual(patient.sessions.count(), 1)
+
+    def test_a_further_visit_does_not_block_the_release(self):
+        self.finish_pre_op()
+        self.staff_post('sessions/', {'visit_type': 'FURTHER'})
+        data = self.staff.get(self.url()).data
+        self.assertEqual((data['can_release_post_op'], data['waiting_for_surgery']), (True, False))
+        self.run_visit()
+        self.release(12)
+        self.assertEqual(self.dates('POD_1')[0], jan(12))
+
+    def test_dates_set_by_staff_stay(self):
+        self.finish_pre_op()
+        self.release(12)
+        self.move('POD_7', '2027-01-25')
+        self.move('POD_1', '2027-01-14')
+        self.assertEqual(self.dates('POD_2')[0], jan(15))
+        self.assertEqual(self.dates('POD_7')[0], jan(25))
+        self.clock.day(14)
+        self.run_visit()
+        self.clock.day(15)
+        self.run_visit()
+        self.assertEqual(self.dates('POD_7'), (jan(25), jan(24), jan(27)))
+
     def test_skipping(self):
         self.finish_pre_op()
+        self.release()
         pod1 = self.visit('POD_1')
-        self.clock.day(20)  # the next pod counts from the planned day, unclamped
+        self.clock.day(20)  # the others keep their dates
         response = self.staff_post(f'sessions/{pod1.pk}/skip/')
         self.assertEqual((response.status_code, response.data['state']), (200, 'SKIPPED'))
         self.assertEqual(self.dates('POD_2'), (jan(13), jan(13), jan(14)))
@@ -263,15 +366,15 @@ class ChainTest(_Base):
 
     def test_skipping_the_started_visit_resets_the_status(self):
         self.finish_pre_op()
-        self.clock.day(12)
+        self.release()
         self.advance()
         self.staff_post(f'sessions/{self.visit("POD_1").pk}/skip/')
         self.assertEqual(self.status(), 'PRE_OP_DONE')
 
     def test_moving(self):
         self.finish_pre_op()
+        self.release()
         pod1 = self.visit('POD_1')
-        self.clock.day(12)
         self.advance()
         url = f'sessions/{pod1.pk}/reschedule/'
         self.assertEqual(self.staff_post(url, {'planned_date': '2027-01-11'}).status_code, 400)
@@ -283,6 +386,8 @@ class ChainTest(_Base):
         self.assertEqual(response.data['state'], 'PLANNED')
         self.assertIsNone(response.data['started_at'])
         self.assertEqual(self.dates('POD_1'), (jan(20), jan(20), jan(21)))
+        self.assertEqual(self.dates('POD_2')[0], jan(21))
+        self.assertEqual(self.dates('POD_7')[0], jan(26))
         self.assertEqual(self.status(), 'PRE_OP_DONE')
         self.assertRefused(self.advance(), 'too_early')
 
@@ -293,11 +398,13 @@ class ChainTest(_Base):
         add = lambda **body: self.staff_post('sessions/', body)  # noqa: E731
         self.assertEqual(add(visit_type='FURTHER').status_code, 400)  # pre-op not finished
         self.finish_pre_op()
+        self.release()
+        self.move('POD_1', '2027-01-13')
         for body in (
             {'visit_type': 'POD_1'},  # exists
             {'visit_type': 'POD_7'},  # POD 1 is still open
             {'visit_type': 'PRE_OP'},
-            {'visit_type': 'FURTHER', 'planned_date': '2027-01-10'},
+            {'visit_type': 'FURTHER', 'planned_date': '2027-01-11'},
             {},
         ):
             self.assertEqual(add(**body).status_code, 400, body)
@@ -311,13 +418,13 @@ class ChainTest(_Base):
         )
         self.assertEqual(
             (first.data['planned_date'], first.data['window_start'], first.data['window_end']),
-            ('2027-01-11', '2027-01-10', '2027-01-13'),
+            ('2027-01-12', '2027-01-11', '2027-01-14'),
         )
         # Today's further visit comes before POD 1 (tomorrow); it schedules nothing.
         self.assertEqual(self.public()['visit']['label'], 'Weitere Aufnahme 1')
         self.run_visit()
         self.assertEqual(self.public()['visit']['label'], 'POD 1')
-        self.assertEqual(self.patient.sessions.count(), 4)
+        self.assertEqual(self.patient.sessions.count(), 6)
 
     def test_no_earlier_pod_after_a_later_one(self):
         Patient.objects.filter(pk=self.patient.pk).update(status='PRE_OP_DONE')
@@ -343,7 +450,7 @@ class ChainTest(_Base):
                 )
                 self.assertEqual(response.status_code, 201, response.data)
                 patient = Patient.objects.get(pk=response.data['id'])
-                visit = patient.sessions.get()
+                visit = patient.sessions.get(session_number=1)
                 self.assertEqual(
                     (visit.visit_type, visit.planned_date, visit.window_start, visit.window_end),
                     (start_visit, *dates),
@@ -352,9 +459,12 @@ class ChainTest(_Base):
                 self.assertEqual(patient.status, 'POST_OP_STARTED')
                 self.assertEqual(self.public(patient)['visit']['started'], True)
         default = services.create_patient(self.center, start_post_op=True)
-        self.assertEqual(default.sessions.get().visit_type, 'POD_1')
+        self.assertEqual(
+            list(default.sessions.order_by('session_number').values_list('visit_type', flat=True)),
+            ['POD_1', 'POD_2', 'POD_7'],
+        )
 
-        # The chain continues from the start visit.
+        # The chain counts from the start visit.
         self.patient = default
         self.record_all()
         self.advance()
@@ -362,7 +472,7 @@ class ChainTest(_Base):
 
     def test_post_op_date_is_set_once(self):
         self.finish_pre_op()
-        self.clock.day(12)
+        self.release()
         self.run_visit()
         first = Patient.objects.get(pk=self.patient.pk).post_op_date
         self.clock.day(13)
@@ -374,6 +484,7 @@ class ChainTest(_Base):
         pre = self.visit('PRE_OP')
         self.inference.assert_called_once_with(str(self.patient.pk), 'PRE_OP', str(pre.pk))
         self.inference.reset_mock()
+        self.release()
         further = self.staff_post('sessions/', {'visit_type': 'FURTHER'}).data
         pod1 = self.visit('POD_1')
         self.upload(self.staff, session_id=str(pod1.pk))
@@ -390,7 +501,7 @@ class ChainTest(_Base):
         response = self.staff_post(url)
         self.assertEqual((response.status_code, response.data['state']), (200, 'COMPLETED'))
         self.assertEqual(self.status(), 'PRE_OP_DONE')
-        self.assertEqual(self.dates('POD_1')[0], jan(12))
+        self.assertEqual(self.patient.sessions.count(), 1)
         self.assertEqual(self.staff_post(url).status_code, 400)
         missing = 'sessions/00000000-0000-0000-0000-000000000000/complete/'
         self.assertEqual(self.staff_post(missing).status_code, 404)
@@ -434,7 +545,9 @@ class PatientLinkTest(_Base):
 
     def test_too_early_not_started_and_nothing_open(self):
         self.finish_pre_op()
+        self.release()
         pod1 = self.visit('POD_1')
+        self.clock.day(11)
         for name, response in self._requests(pod1, 'POST_OP'):
             with self.subTest(name):
                 self.assertRefused(response, 'too_early')
@@ -442,7 +555,7 @@ class PatientLinkTest(_Base):
         for name, response in self._requests(pod1, 'POST_OP'):
             with self.subTest(name):
                 self.assertRefused(response, 'not_started')
-        RecordingSession.objects.filter(pk=pod1.pk).update(skipped_at=self.clock.now)
+        self.patient.sessions.filter(phase='POST_OP').update(skipped_at=self.clock.now)
         for name, response in self._requests(pod1, 'POST_OP'):
             with self.subTest(name):
                 self.assertRefused(response, 'no_visit')
@@ -451,7 +564,7 @@ class PatientLinkTest(_Base):
     def test_other_visit_is_refused(self):
         self.finish_pre_op()
         pre = self.visit('PRE_OP')
-        self.clock.day(12)
+        self.release()
         self.advance()
         for name, response in self._requests(pre, 'PRE_OP'):
             with self.subTest(name, by='phase'):
@@ -464,7 +577,7 @@ class PatientLinkTest(_Base):
 
     def test_history_names_the_visit(self):
         self.finish_pre_op()
-        self.clock.day(12)
+        self.release()
         self.advance()
         self.upload()
         AudioFile.objects.get(phase='POST_OP').delete()
@@ -474,7 +587,7 @@ class PatientLinkTest(_Base):
 
     def test_tab_left_open_from_an_earlier_visit_cannot_record(self):
         self.finish_pre_op()
-        self.clock.day(12)
+        self.release()
         self.advance()
         old = self.public()['visit']['id']
         services.skip_visit(self.patient, old, 'staff')
@@ -527,17 +640,19 @@ class BerlinDateTest(_Base):
     """Around midnight the Berlin day differs from the UTC day."""
 
     def _around_midnight(self, before, after):
-        """Pre-op done at 23:59 on *before*: POD 1 opens at 00:01 on *after*."""
+        """POD 1 done at 23:59 on *before*: POD 2 opens at 00:01 on *after*."""
         self.clock.set(*before, 23, 59)
         self.finish_pre_op()
-        self.assertEqual(self.visit('POD_1').planned_date, date(*after))
+        services.release_post_op(self.patient, 'x')
+        self.assertEqual(self.visit('POD_1').planned_date, date(*before))
+        self.run_visit()
+        self.assertEqual(self.visit('POD_2').planned_date, date(*after))
         self.assertRefused(self.advance(), 'too_early')
         self.clock.set(*after, 0, 1)
         self.assertEqual(self.public()['visit']['state'], 'OPEN')
         self.assertEqual(self.advance().status_code, 200)
 
     def test_winter(self):
-        self.clock.set(2027, 1, 11, 23, 59)
         self._around_midnight((2027, 1, 11), (2027, 1, 12))
         self.clock.set(2027, 1, 13, 23, 59)
         self.assertEqual(self.public()['visit']['state'], 'OPEN')
@@ -547,26 +662,24 @@ class BerlinDateTest(_Base):
     def test_completed_just_after_midnight_counts_for_the_new_day(self):
         self.clock.day(12, 0, 1)  # still Jan 11 in UTC
         self.finish_pre_op()
-        self.assertEqual(self.visit('POD_1').planned_date, jan(13))
+        services.release_post_op(self.patient, 'x')
+        self.assertEqual(self.visit('POD_1').planned_date, jan(12))
+        self.run_visit()
+        self.assertEqual(self.visit('POD_2').planned_date, jan(13))
 
     def test_spring_forward(self):
         self._around_midnight((2027, 3, 27), (2027, 3, 28))
-        self.record_all()
-        self.clock.set(2027, 3, 28, 23, 59)
-        self.advance()
-        self.assertEqual(self.visit('POD_2').planned_date, date(2027, 3, 29))
+        self.assertEqual(self.visit('POD_7').planned_date, date(2027, 4, 2))
 
     def test_fall_back(self):
         self._around_midnight((2026, 10, 24), (2026, 10, 25))
-        self.record_all()
-        self.clock.set(2026, 10, 25, 23, 59)
-        self.advance()
-        self.assertEqual(self.visit('POD_2').planned_date, date(2026, 10, 26))
+        self.assertEqual(self.visit('POD_7').planned_date, date(2026, 10, 30))
 
 
 class StaffViewTest(_Base):
     def test_other_center_cannot_touch_visits(self):
         self.finish_pre_op()
+        self.release()
         pod1 = self.visit('POD_1')
         client = self._client(self.other_user)
         for suffix, body in (
@@ -578,7 +691,7 @@ class StaffViewTest(_Base):
         ):
             with self.subTest(suffix):
                 self.assertEqual(self.staff_post(suffix, body, client).status_code, 404)
-        self.assertEqual(self.patient.sessions.count(), 2)
+        self.assertEqual(self.patient.sessions.count(), 4)
         self.assertEqual(self.dates('POD_1')[0], jan(12))
 
     def test_foreign_session_of_own_patient_url(self):
@@ -594,6 +707,8 @@ class StaffViewTest(_Base):
         self.assertNotIn('current_post_op_session_number', row)
         self.assertEqual(row['current_visit']['label'], 'Prä-OP')
         self.finish_pre_op()
+        self.release()
+        self.clock.day(11)
         current = self.staff.get(self.url()).data['current_visit']
         self.assertEqual(
             (current['label'], current['state'], current['planned_date']),
@@ -629,15 +744,15 @@ class StaffViewTest(_Base):
     def test_completeness_follows_the_current_visit(self):
         self.finish_pre_op()
         missing = lambda: services.check_completeness(self.patient)['missing']  # noqa: E731
+        self.release()
         self.assertEqual(missing(), ['postOpAudio:a_n,i_n'])
-        self.clock.day(12)
         self.advance()
         self.record_all()
         self.assertEqual(missing(), [])
 
     def test_export_folders_and_columns(self):
         self.finish_pre_op()
-        self.clock.day(12)
+        self.release()
         self.run_visit()
         self.clock.day(20)  # POD 2 (Jan 13) late
         self.run_visit()
@@ -720,22 +835,28 @@ class ConcurrencyTest(TransactionTestCase):
         results = self._race(
             lambda: services.advance_patient_step(self.patient, by_patient=True)
         )
-        self.assertEqual(results, ['ok', 'too_early'])
-        self.assertEqual(self._next_visits(), ['POD_1'])
+        self.assertEqual(results, ['no_visit', 'ok'])
+        self.assertEqual(self._next_visits(), [])
 
     def test_two_staff_completions(self):
         results = self._race(
             lambda: services.complete_visit(self.patient, self.visit.pk, 'x')
         )
         self.assertEqual(results, ['invalid', 'ok'])
-        self.assertEqual(self._next_visits(), ['POD_1'])
+        self.assertEqual(self._next_visits(), [])
+
+    def test_two_releases(self):
+        services.complete_visit(self.patient, self.visit.pk, 'x')
+        results = self._race(lambda: services.release_post_op(self.patient, 'x'))
+        self.assertEqual(results, ['invalid', 'ok'])
+        self.assertEqual(sorted(self._next_visits()), ['POD_1', 'POD_2', 'POD_7'])
 
     def test_two_staff_advances(self):
         self.assertEqual(
             self._race(lambda: services.advance_patient_step(self.patient, actor='x')),
-            ['ok', 'ok'],
+            ['no_visit', 'ok'],
         )
-        self.assertEqual(self._next_visits(), ['POD_1'])
+        self.assertEqual(self._next_visits(), [])
 
 
 class DjangoAdminAndCommandsTest(_Base):
@@ -785,7 +906,8 @@ class DjangoAdminAndCommandsTest(_Base):
         )
         call_command('backfill_post_op_sessions', apply=True, stdout=io.StringIO())
 
-        self.assertEqual(planned.sessions.get().visit_type, 'POD_1')
+        self.assertEqual(planned.sessions.count(), 3)
+        self.assertEqual(planned.sessions.get(session_number=1).visit_type, 'POD_1')
         sessions = legacy.sessions.order_by('session_number')
         self.assertEqual(
             [(s.visit_type, s.completed_at) for s in sessions],
@@ -808,5 +930,13 @@ class DjangoAdminAndCommandsTest(_Base):
             ]
 
         self.assertEqual(visits('FAKE-001'), [('PRE_OP', False, False)])
-        self.assertEqual(visits('FAKE-002'), [('POD_1', False, False), ('PRE_OP', True, False)])
-        self.assertEqual(visits('FAKE-003'), [('POD_1', False, True), ('PRE_OP', True, False)])
+        self.assertEqual(visits('FAKE-002'), [('PRE_OP', True, False)])
+        self.assertEqual(
+            visits('FAKE-003'),
+            [
+                ('POD_1', False, True),
+                ('POD_2', False, False),
+                ('POD_7', False, False),
+                ('PRE_OP', True, False),
+            ],
+        )
