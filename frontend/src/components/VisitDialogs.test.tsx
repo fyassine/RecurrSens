@@ -61,7 +61,7 @@ describe('ScheduleVisitDialog', () => {
       visit_type: 'POD_2',
       planned_date: '2026-12-24',
       days_before: 0,
-      days_after: 0,
+      days_after: 1,
     });
   });
 

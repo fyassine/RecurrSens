@@ -199,7 +199,7 @@ class ChainTest(_Base):
         self.assertEqual(data['skipped_exercise_ids'], ['i_n'])
         response = self.advance()
         self.assertEqual(response.data['status'], 'POST_OP_DONE')
-        self.assertEqual(self.dates('POD_2'), (jan(13), jan(13), jan(13)))
+        self.assertEqual(self.dates('POD_2'), (jan(13), jan(13), jan(14)))
         self.assertRefused(self.advance(), 'too_early')
 
         self.clock.day(13)
@@ -230,7 +230,7 @@ class ChainTest(_Base):
         self.run_visit()
         pod1 = self.visit('POD_1')
         self.assertTrue(schedule.is_late(pod1))
-        self.assertEqual(self.dates('POD_2'), (jan(17), jan(17), jan(17)))
+        self.assertEqual(self.dates('POD_2'), (jan(17), jan(17), jan(18)))
 
         # POD 2 so late that POD 7 (from POD 1: Jan 22) would already be over.
         self.clock.day(30)
@@ -241,7 +241,7 @@ class ChainTest(_Base):
         self.finish_pre_op()
         self.staff_post('advance/')  # staff ignore the window
         self.staff_post('advance/')
-        self.assertEqual(self.dates('POD_2'), (jan(12), jan(12), jan(12)))
+        self.assertEqual(self.dates('POD_2'), (jan(12), jan(12), jan(13)))
         self.assertRefused(self.advance(), 'too_early')
 
     def test_skipping(self):
@@ -250,7 +250,7 @@ class ChainTest(_Base):
         self.clock.day(20)  # the next pod counts from the planned day, unclamped
         response = self.staff_post(f'sessions/{pod1.pk}/skip/')
         self.assertEqual((response.status_code, response.data['state']), (200, 'SKIPPED'))
-        self.assertEqual(self.dates('POD_2'), (jan(13), jan(13), jan(13)))
+        self.assertEqual(self.dates('POD_2'), (jan(13), jan(13), jan(14)))
         self.staff_post(f'sessions/{self.visit("POD_2").pk}/skip/')
         # POD 1 planned Jan 12 + 6
         self.assertEqual(self.dates('POD_7'), (jan(18), jan(17), jan(20)))
@@ -333,7 +333,7 @@ class ChainTest(_Base):
     def test_starting_post_op(self):
         expected = {
             'POD_1': (jan(11), jan(11), jan(12)),
-            'POD_2': (jan(11), jan(11), jan(11)),
+            'POD_2': (jan(11), jan(11), jan(12)),
             'POD_7': (jan(11), jan(10), jan(13)),
         }
         for start_visit, dates in expected.items():

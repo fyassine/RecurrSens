@@ -181,7 +181,7 @@ Each `RecordingSession` is one visit. The rules live in `patients/schedule.py`. 
 | :--- | :--- | :--- | :--- |
 | Prä-OP | the patient is created | none | always open |
 | POD 1 | pre-op is completed | next day | planned day to +1 |
-| POD 2 | POD 1 is completed | next day | planned day only |
+| POD 2 | POD 1 is completed | next day | planned day to +1 |
 | POD 7 | POD 2 is completed | 6 days after the POD 1 recording | -1 / +2 days |
 | Weitere Aufnahme n | staff add it | chosen by staff | -1 / +2 days, adjustable |
 | Post-OP n (`LEGACY`) | before the schedule existed | none | always open |
