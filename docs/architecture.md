@@ -140,6 +140,13 @@ erDiagram
         char phase
         int session_number
         datetime visit_date
+        char visit_type
+        date planned_date
+        date window_start
+        date window_end
+        datetime started_at
+        datetime completed_at
+        datetime skipped_at
         char prediction
         float ai_percentage_rp
         char gradcam_prediction
@@ -160,11 +167,32 @@ erDiagram
 
 #### 5.1.1 Patient Workflow States
 
-The `Patient.status` field encodes a linear workflow with the following transitions:
+`Patient.status` follows from the visits and is never set by hand:
 
-`NEW` -> `CONSENT_GIVEN` -> `PRE_OP_DONE` -> `POST_OP_STARTED` -> `POST_OP_DONE`
+`NEW` -> `CONSENT_GIVEN` -> `PRE_OP_DONE` -> `POST_OP_STARTED` <-> `POST_OP_DONE`
 
-Each transition is enforced by the `advance_patient_step()` service function, which also records timestamps (`pre_op_date`, `post_op_date`) and triggers asynchronous inference tasks at the appropriate stages.
+The last two alternate: every post-op visit is started (`POST_OP_STARTED`) and completed (`POST_OP_DONE`). All transitions run through `advance_patient_step()` and the staff actions in `patients/services.py`, under the patient's row lock. `post_op_date` is set once, by the first post-op visit.
+
+#### 5.1.1a Visit Schedule
+
+Each `RecordingSession` is one visit. The rules live in `patients/schedule.py`. All dates are calendar days in Europe/Berlin.
+
+| Visit | Created when | Planned day | Window |
+| :--- | :--- | :--- | :--- |
+| Prä-OP | the patient is created | none | always open |
+| POD 1 | pre-op is completed | next day | planned day to +1 |
+| POD 2 | POD 1 is completed | next day | planned day only |
+| POD 7 | POD 2 is completed | 6 days after the POD 1 recording | -1 / +2 days |
+| Weitere Aufnahme n | staff add it | chosen by staff | -1 / +2 days, adjustable |
+| Post-OP n (`LEGACY`) | before the schedule existed | none | always open |
+
+* A visit planned by a completion never opens on the day of that completion, so scanning the code again on the pre-op day cannot record POD 1. If POD 2 was recorded late, POD 7 moves back accordingly.
+* **Active visit** (`schedule.active_visit`, the only place that decides): the started one, else the open one with the earliest planned day. Recordings, skips and completion from the patient link go only there. The AI gets the id of exactly the completed visit.
+* **Too early:** the patient link is refused. **Too late:** recording stays possible; the visit is marked late.
+* **Staff** can move an open visit (the window keeps its offsets), skip it (the next one is counted from the planned day), complete it, add visits, and upload recordings at any time.
+* Patients created as already post-operative start with POD 1, 2 or 7 today; the chain continues from there.
+* Post-op visits from before the schedule stay `LEGACY` and plan nothing. Staff can start the schedule for these patients.
+* Feedback is requested once, after POD 7.
 
 #### 5.1.2 Enumerations
 
@@ -175,6 +203,7 @@ Each transition is enforced by the `advance_patient_step()` service function, wh
 | `Patient.diagnosis` | LEFT, RIGHT, BOTH, HEALTHY, TODO |
 | `RecordingSession.prediction` | TODO, INFECTED, HEALTHY, FAILED (AI result of that visit) |
 | `Patient.prediction_*` | TODO, INFECTED, HEALTHY, FAILED (legacy results, computed over all recordings of a phase; not attributable to a visit) |
+| `RecordingSession.visit_type` | PRE_OP, POD_1, POD_2, POD_7, FURTHER, LEGACY |
 | `AudioFile.phase` | PRE_OP, POST_OP |
 
 ### 5.2 REST API
@@ -199,7 +228,10 @@ Access tokens expire after 2 hours; refresh tokens after 7 days and are rotated 
 | GET | `/api/patients/{id}/` | Retrieve patient details |
 | PATCH | `/api/patients/{id}/` | Update patient fields |
 | DELETE | `/api/patients/{id}/` | Delete patient and S3 files |
-| POST | `/api/patients/{id}/advance/` | Advance workflow step |
+| POST | `/api/patients/{id}/advance/` | Advance workflow step (ignores the visit window) |
+| POST | `/api/patients/{id}/sessions/` | Plan a visit |
+| POST | `/api/patients/{id}/sessions/{sid}/reschedule/`, `skip/`, `complete/` | Move, skip or complete a visit |
+| GET | `/api/timeline/` | Open visits of one center |
 | GET | `/api/patients/{id}/completeness/`| Check data completeness |
 | GET | `/api/patients/{id}/pdf/` | Download QR-code PDF |
 | GET | `/api/export/` | Export CSV + audio ZIP |
@@ -255,7 +287,8 @@ Domain logic is centralised in `patients/services.py`:
 
 | Function | Description |
 | :--- | :--- |
-| `advance_patient_step()` | State machine enforcing valid workflow transitions; sets timestamps and triggers inference tasks |
+| `advance_patient_step()` | Starts or completes the active visit, plans the next one and triggers inference |
+| `add_visit()`, `move_visit()`, `skip_visit()`, `complete_visit()` | Staff visit actions with audit log |
 | `check_completeness()` | Validates that all required demographics, diagnosis, and audio files are present |
 | `generate_patient_pdf()` | Produces a PDF with a QR code linking to the patient wizard |
 | `build_export_zip()` | Writes a ZIP with CSV summaries and the selected audio files into a temporary file |
@@ -317,24 +350,18 @@ Token lifecycle functions (`setTokens`, `clearTokens`, `isLoggedIn`) use `localS
 
 ### 6.3 Patient Wizard Flow
 
-The patient-facing wizard renders different screen components based on the current `status` value:
+The screen follows from the `status`, `visit` and `feedback_due` fields of `GET /api/p/{token}/`, checked in this order:
 
-```mermaid
-flowchart LR
-    S1[ConsentScreen] --> S2[DemographicsScreen]
-    S2 --> S3["RecordingScreen\n(PRE_OP)"]
-    S3 --> S4[WaitingScreen]
-    S4 --> S5["RecordingScreen\n(POST_OP)"]
-    S5 --> S6[CompletedScreen]
-```
-
-| Patient Status | Screen Component |
+| Payload | Screen |
 | :--- | :--- |
-| `NEW` | `LandingScreen` |
-| `CONSENT_GIVEN` | `RecordingScreen` (phase = PRE_OP) |
-| `PRE_OP_DONE` | `WaitingScreen` |
-| `POST_OP_STARTED` | `RecordingScreen` (phase = POST_OP) |
-| `POST_OP_DONE` | `CompletedScreen` |
+| `feedback_due` | Feedback (only after POD 7, once) |
+| `status` `NEW` | Landing page with consent |
+| pre-op running, or visit started | Recording |
+| visit `OPEN` or `LATE`, not started | Start screen, with a note if late |
+| visit `TOO_EARLY` | Date from which the next recording is possible |
+| no visit | Thank you; the QR code stays valid |
+
+A `409` from the server means the page is out of date: the wizard reloads the state.
 
 ### 6.4 Audio Recording
 
@@ -353,6 +380,7 @@ The `useExerciseSession` hook orchestrates the recording session: it loads the e
 | Component | Description |
 | :--- | :--- |
 | `PatientList` | Sortable, filterable MUI data table with search, status / diagnosis / prediction filters |
+| `VisitTimeline` | Upcoming and overdue visits of one center on the dashboard |
 | `CreatePatientDialog`| Modal dialog to create a new patient record |
 | `PatientAccessDialog`| Displays the patient access link and QR code |
 | `AudioRecorder` | Audio capture with waveform visualisation and quality checks |
@@ -381,7 +409,7 @@ In both cases, an `AudioFile` database record is created linking the patient, ex
 
 ## 8. AI Inference Integration
 
-Each time a recording visit is completed (status moves to `PRE_OP_DONE` or `POST_OP_DONE`, including follow-up visits), a Celery task (`run_inference_task`) is dispatched for that visit's `RecordingSession`. It:
+Each time a recording visit is completed (skipped visits are not analysed), a Celery task (`run_inference_task`) is dispatched for that visit's `RecordingSession`. It:
 
 1.  Collects the S3 keys of the audio files of that session only.
 2.  Sends a prediction request to the external inference service at `{INFERENCE_SERVICE_URL}/predict` with the audio storage keys.
@@ -399,7 +427,7 @@ The task is configured with automatic retries (up to 3 attempts, 30-second delay
 The export endpoint (`GET /api/export/`) generates a ZIP archive containing:
 
 * **`export.csv`**: A CSV file with all completed patient records including demographics, diagnosis, AI prediction results, and timestamps.
-* **Audio files**: All associated audio recordings downloaded from S3, organised by patient and phase.
+* **Audio files**: All associated audio recordings downloaded from S3, organised by patient and visit.
 
 This supports offline analysis and integration with external research tools.
 

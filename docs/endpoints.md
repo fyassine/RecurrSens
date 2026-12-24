@@ -42,7 +42,7 @@ Full route list: [backend/patients/urls.py](../backend/patients/urls.py). Behavi
 | Request | Who | Notes |
 |---|---|---|
 | `GET /api/centers/` | SUPER_ADMIN | `[{"id", "name", "code"}]`, `code` may be `null` |
-| `POST /api/patients/` | all dashboard users | Body: `patient_id` (optional), `start_post_op`, and `center` (uuid). Returns `id`, `patient_id`, `center` |
+| `POST /api/patients/` | all dashboard users | Body: `patient_id` (optional), `start_post_op`, `start_visit` (`POD_1` default, `POD_2`, `POD_7`; only with `start_post_op`), and `center` (uuid). Returns `id`, `patient_id`, `center` |
 | `GET /api/patients/`, `GET /api/patients/{id}/` | | Include `center`, `center_name`, `center_code` |
 | `GET /api/me/`, `GET /api/me/account/` | | Include `center_code` |
 
@@ -62,6 +62,35 @@ Rules for `POST /api/patients/`:
 - A user with role `null` gets `403` (`{"detail": …}`) on every dashboard endpoint except the two `/me` routes.
 - Non-super-admins only reach their own center; other centers' records answer `404`.
 - `PATCH`/`PUT /api/patients/{id}/` by a non-super-admin accepts only `pre_op_date` and `post_op_date`; any other field: `403` and nothing changes.
+
+### Visits
+
+Rules: [architecture.md, Visit Schedule](architecture.md#511a-visit-schedule). Dates are `YYYY-MM-DD`, calendar days in Europe/Berlin.
+
+| Request | Body | Notes |
+|---|---|---|
+| `POST /api/patients/{id}/sessions/` | `visit_type` (`POD_1`, `POD_2`, `POD_7`, `FURTHER`), optional `planned_date` (default today), `days_before`, `days_after` (0–14) | Needs a completed pre-op. `POD_*` only once, in order, and not while another POD visit is open |
+| `POST …/sessions/{sid}/reschedule/` | `planned_date`, optional `days_before`, `days_after` | Open, planned visits; not into the past |
+| `POST …/sessions/{sid}/skip/` | – | Open post-op visits; plans the next POD visit |
+| `POST …/sessions/{sid}/complete/` | – | Any open visit with at least one recording or skipped exercise; queues the AI |
+| `PATCH …/sessions/{sid}/` | `visit_date` | Displayed date only, does not move the schedule |
+
+All return the session, with `label` (the visit name to display), `state` (`PLANNED`, `OPEN`, `OVERDUE`, `COMPLETED`, `SKIPPED`) and `is_late`. A refused action answers `400` `{"error": …}`. Patients carry `current_visit`: the active visit, else the last completed one. `PATCH /api/patients/{id}/` with a different `status` answers `400`.
+
+`GET /api/timeline/?center=<uuid>|none` returns `{"today", "center", "entries"}` with the open, planned post-op visits, ordered by date. SUPER_ADMIN must send `center` (`400` otherwise; `none` = patients without a center). Everyone else gets their own center whatever they send.
+
+### Patient link (`/api/p/{token}/…`)
+
+`GET` and `POST advance/` return `status`, `visit` (`id`, `state`: `TOO_EARLY`, `OPEN`, `LATE`; or `null`), `completed_exercise_ids` and `skipped_exercise_ids` of that visit, and `feedback_due`.
+
+Uploads and skips should send `visit.id` as `session_id`. `advance/`, `skips/`, `feedback/` and the three `audio/` routes answer `409` `{"error", "code"}` when refused:
+
+| `code` | Meaning |
+|---|---|
+| `too_early`, `no_visit`, `not_started` | Nothing can be recorded now |
+| `wrong_visit` | The request names another visit than the active one |
+| `incomplete` | Exercises are neither recorded nor skipped |
+| `feedback_not_due`, `feedback_exists` | Feedback only once, after POD 7 |
 
 ### Recording uploads and reassignment
 
@@ -92,7 +121,9 @@ A malformed or unknown `session_id` / `session` answers `400`.
 
 File name: `<patient_id>_export_<date>.zip` for a single requested patient, `neue_sprachproben_<date>.zip` with `new=1`, else `patienten_export_<date>.zip`.
 
-Folders: `<patient_id>/prae_op/`, `prae_op_<n>/` from the second pre-op visit, `post_op_<n>/` (`post_op/` without session); duplicate names get `_2`, `_3`.
+Folders: `<patient_id>/prae_op/`, `prae_op_<n>/` from the second pre-op visit, `pod_1/`, `pod_2/`, `pod_7/`, `weitere_aufnahme_<n>/`, and for visits from before the schedule `post_op_<n>/` (`post_op/` without session); duplicate names get `_2`, `_3`.
+
+`recordings.csv` ends with `Besuch`, `Geplant_am`, `Abgeschlossen_am` and `Verspaetet`.
 
 Recordings are marked as downloaded only after the server has handed out the whole body. Behind a buffering reverse proxy that means "handed to the proxy".
 
