@@ -37,7 +37,7 @@ export default function RecordingScreen({
     isLoading,
     isUploading,
     isSkipping,
-  } = useExerciseSession(token, phase, onComplete, completedExerciseIds, micStream);
+  } = useExerciseSession(token, phase, onComplete, completedExerciseIds);
 
   if (isLoading) {
     return (
@@ -84,6 +84,7 @@ export default function RecordingScreen({
           exampleAudioUrl={exampleUrl}
           micStream={micStream}
           hasQualityError={!!audioQualityError}
+          minSeconds={getMinDuration(currentExercise.exercise_id)}
           onRecordingComplete={handleRecordingComplete}
           onRecordingError={handleRecordingError}
           onRecordingReset={handleRecordingReset}

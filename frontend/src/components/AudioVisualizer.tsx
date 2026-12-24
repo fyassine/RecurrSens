@@ -1,4 +1,8 @@
 import { useRef, useEffect } from 'react';
+import { nextEnvelope, waveformScale } from '../utils/waveform';
+
+// Keeps the stroke inside the canvas at full height.
+const STROKE_PADDING = 2;
 
 export default function AudioVisualizer({ stream }: { stream: MediaStream }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -19,35 +23,35 @@ export default function AudioVisualizer({ stream }: { stream: MediaStream }) {
     analyser.fftSize = 1024;
     source.connect(analyser);
     audioContextRef.current = audioContext;
+    // iOS starts the context suspended after an async getUserMedia.
+    if (audioContext.state === 'suspended') audioContext.resume().catch(() => {});
 
-    const bufferLength = analyser.frequencyBinCount;
-    const dataArray = new Uint8Array(bufferLength);
-    const smoothedArray = new Float32Array(bufferLength).fill(128);
+    const samples = new Float32Array(analyser.fftSize);
+    let envelope = 0;
 
     const draw = () => {
       animationFrameRef.current = requestAnimationFrame(draw);
-      analyser.getByteTimeDomainData(dataArray);
+      analyser.getFloatTimeDomainData(samples);
+      envelope = nextEnvelope(envelope, samples);
+      const scale = waveformScale(envelope);
 
       canvasCtx.clearRect(0, 0, canvas.width, canvas.height);
       canvasCtx.lineWidth = 2;
+      // Mitred corners would spike past the padding.
+      canvasCtx.lineJoin = 'round';
       canvasCtx.strokeStyle = '#1565c0';
       canvasCtx.beginPath();
 
-      const sliceWidth = canvas.width / bufferLength;
-      let x = 0;
-      const smoothingFactor = 0.5;
+      const middle = canvas.height / 2;
+      const amplitude = middle - STROKE_PADDING;
+      const sliceWidth = canvas.width / (samples.length - 1);
 
-      for (let i = 0; i < bufferLength; i++) {
-        smoothedArray[i] += (dataArray[i] - smoothedArray[i]) * smoothingFactor;
-        const v = (smoothedArray[i] - 128) / 128.0;
-        const y = ((v * 0.5 + 1) * canvas.height) / 2;
-
-        if (i === 0) canvasCtx.moveTo(x, y);
-        else canvasCtx.lineTo(x, y);
-        x += sliceWidth;
+      for (let i = 0; i < samples.length; i++) {
+        const y = middle + samples[i] * scale * amplitude;
+        if (i === 0) canvasCtx.moveTo(0, y);
+        else canvasCtx.lineTo(i * sliceWidth, y);
       }
 
-      canvasCtx.lineTo(canvas.width, canvas.height / 2);
       canvasCtx.stroke();
     };
 
