@@ -405,7 +405,8 @@ def _require_all_exercises(visit: RecordingSession) -> None:
 
 def _complete(patient: Patient, visit: RecordingSession) -> None:
     """
-    Complete an open visit, move the status, plan the next visit and queue the AI.
+    Complete an open visit, move the status, adjust the following POD visits and
+    queue the AI. After pre-op nothing is planned until staff release post-op.
     Caller holds the patient lock.
     """
     now = timezone.now()
@@ -421,7 +422,7 @@ def _complete(patient: Patient, visit: RecordingSession) -> None:
         patient.post_op_date = patient.post_op_date or now
     patient.save()
 
-    schedule.schedule_next(patient, visit, done=timezone.localdate(now))
+    schedule.plan_following(patient, visit)
     phase, session_id = visit.phase, visit.pk
     transaction.on_commit(lambda: trigger_inference(patient, phase, session_id))
 
@@ -533,6 +534,20 @@ def init_post_op_patient(patient: Patient, start_visit: str = 'POD_1') -> Patien
 # =============================================================================
 # Staff visit actions
 # =============================================================================
+
+
+def release_post_op(patient: Patient, actor: str) -> RecordingSession:
+    with transaction.atomic():
+        patient = lock_patient(patient.pk)
+        visit = schedule.release_post_op(patient)
+        planned = patient.sessions.filter(visit_type__in=schedule.PODS).order_by('planned_date')
+        _audit_edit(
+            patient,
+            'Post-OP freigeschaltet',
+            ', '.join(f'{v.get_visit_type_display()}: {v.planned_date:%d.%m.%Y}' for v in planned),
+            actor,
+        )
+    return visit
 
 
 def add_visit(patient: Patient, actor: str, visit_type: str, **dates) -> RecordingSession:

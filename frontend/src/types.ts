@@ -16,6 +16,9 @@ export interface Patient {
   audio_count_pre: number;
   audio_count_post: number;
   current_visit: CurrentVisit | null;
+  /** Pre-op is done and nothing was recorded after the operation yet. */
+  can_release_post_op: boolean;
+  waiting_for_surgery: boolean;
   pre_op_date: string | null;
   post_op_date: string | null;
   deleted_at: string | null;
@@ -42,6 +45,8 @@ export interface PatientDetail extends Patient {
   audio_files: AudioFile[];
   audio_files_pre: AudioFile[];
   audio_files_post: AudioFile[];
+  /** Derived from the first POD visit. */
+  surgery_date: string | null;
   sessions: RecordingSession[];
 }
 
@@ -84,6 +89,7 @@ export interface PatientPublic {
   completed_exercise_ids: string[];
   skipped_exercise_ids: string[];
   visit: PublicVisit | null;
+  waiting_for_surgery: boolean;
   feedback_due: boolean;
   created_at: string;
 }

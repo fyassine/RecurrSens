@@ -461,6 +461,11 @@ class RecordingSession(models.Model):
     planned_date = models.DateField(null=True, blank=True, verbose_name='Geplant am')
     window_start = models.DateField(null=True, blank=True, verbose_name='Zeitfenster von')
     window_end = models.DateField(null=True, blank=True, verbose_name='Zeitfenster bis')
+    date_fixed = models.BooleanField(
+        default=False,
+        verbose_name='Datum festgelegt',
+        help_text='Vom Personal gesetzt: verschiebt sich nicht mit den anderen POD-Terminen',
+    )
     started_at = models.DateTimeField(null=True, blank=True, verbose_name='Begonnen am')
     completed_at = models.DateTimeField(null=True, blank=True, verbose_name='Abgeschlossen am')
     skipped_at = models.DateTimeField(null=True, blank=True, verbose_name='Übersprungen am')

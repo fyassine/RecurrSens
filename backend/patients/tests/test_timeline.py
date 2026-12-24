@@ -43,13 +43,16 @@ class TimelineTest(_Base):
             [
                 ('AA_002', '002', 'POD 1', '2027-01-11', 'OVERDUE'),
                 ('manual', None, 'POD 7', '2027-01-11', 'OVERDUE'),
+                ('AA_002', '002', 'POD 2', '2027-01-12', 'OVERDUE'),
                 ('AA_003', '003', 'POD 2', '2027-01-14', 'OPEN'),
+                ('AA_002', '002', 'POD 7', '2027-01-17', 'PLANNED'),
+                ('AA_003', '003', 'POD 7', '2027-01-19', 'PLANNED'),
                 ('AA_003', '003', 'Weitere Aufnahme 1', '2027-01-20', 'PLANNED'),
             ],
         )
         first = data['entries'][0]
         self.assertEqual(first['patient'], str(late.pk))
-        self.assertEqual(first['session_id'], str(late.sessions.get().pk))
+        self.assertEqual(first['session_id'], str(late.sessions.get(visit_type='POD_1').pk))
         self.assertEqual(
             (first['visit_type'], first['window_start'], first['window_end']),
             ('POD_1', '2027-01-11', '2027-01-12'),
@@ -63,7 +66,8 @@ class TimelineTest(_Base):
         services.add_visit(homeless, 'x', 'POD_1')
 
         def ids(client, query=''):
-            return [e['patient_id'] for e in client.get(URL + query).data['entries']]
+            entries = client.get(URL + query).data['entries']
+            return [e['patient_id'] for e in entries if e['visit_type'] == 'POD_1']
 
         # A center user's parameter is ignored.
         for query in ('', f'?center={self.other_center.pk}', '?center=none', '?center=junk'):

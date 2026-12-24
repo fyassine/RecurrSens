@@ -107,7 +107,7 @@ describe('VisitBar', () => {
     vi.mocked(skipSession).mockRejectedValue(refusal('Nicht möglich.'));
     bar();
     fireEvent.click(screen.getByRole('button', { name: 'Überspringen' }));
-    expect(await screen.findByText(/vom geplanten Datum aus/)).toBeInTheDocument();
+    expect(await screen.findByText(/behalten ihr Datum/)).toBeInTheDocument();
     expect(skipSession).not.toHaveBeenCalled();
     fireEvent.click(screen.getAllByRole('button', { name: 'Überspringen' }).at(-1)!);
     expect(await screen.findByText('Nicht möglich.')).toBeInTheDocument();

@@ -69,9 +69,10 @@ Rules: [architecture.md, Visit Schedule](architecture.md#511a-visit-schedule). D
 
 | Request | Body | Notes |
 |---|---|---|
+| `POST /api/patients/{id}/release-post-op/` | – | Today becomes POD 1, POD 2 and POD 7 are planned from it. Needs a completed pre-op and no post-op recording yet (`can_release_post_op`) |
 | `POST /api/patients/{id}/sessions/` | `visit_type` (`POD_1`, `POD_2`, `POD_7`, `FURTHER`), optional `planned_date` (default today), `days_before`, `days_after` (0–14) | Needs a completed pre-op. `POD_*` only once, in order, and not while another POD visit is open |
 | `POST …/sessions/{sid}/reschedule/` | `planned_date`, optional `days_before`, `days_after` | Open, planned visits; not into the past |
-| `POST …/sessions/{sid}/skip/` | – | Open post-op visits; plans the next POD visit |
+| `POST …/sessions/{sid}/skip/` | – | Open post-op visits; later POD visits keep their dates |
 | `POST …/sessions/{sid}/complete/` | – | Any open visit with at least one recording or skipped exercise; queues the AI |
 | `PATCH …/sessions/{sid}/` | `visit_date` | Displayed date only, does not move the schedule |
 
