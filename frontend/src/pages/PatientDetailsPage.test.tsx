@@ -26,7 +26,6 @@ const patient = {
   patient_id: '0042',
   status: 'POST_OP_STARTED',
   created_at: '2026-01-01T10:00:00Z',
-  expires_at: '2026-01-08T10:00:00Z',
   last_activity: '2026-01-01T10:00:00Z',
   prediction_pre: 'TODO',
   prediction_post: 'TODO',

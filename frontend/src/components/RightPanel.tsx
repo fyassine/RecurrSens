@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { Paper, ScrollArea, Text, useMantineTheme } from '@mantine/core';
-import { Calendar, Activity } from 'lucide-react';
+import { Activity } from 'lucide-react';
 import type { Patient } from '../types';
 
 function PanelCard({
@@ -56,29 +56,9 @@ interface ActivityEvent {
 
 export default function RightPanel({ patients }: { patients: Patient[] }) {
   const theme = useMantineTheme();
-  const nowMs = Date.now();
-  const weekMs = 7 * 86400000;
-
   const success = theme.colors.green[6];
-  const warning = theme.colors.yellow[6];
   const error = theme.colors.red[6];
   const info = theme.colors.cyan[6];
-
-  const expiryStats = useMemo(() => {
-    const active = patients.filter((p) => !p.deleted_at);
-    return {
-      expired: active.filter((p) => new Date(p.expires_at).getTime() <= nowMs).length,
-      thisWeek: active.filter((p) => {
-        const t = new Date(p.expires_at).getTime();
-        return t > nowMs && t <= nowMs + weekMs;
-      }).length,
-      nextWeek: active.filter((p) => {
-        const t = new Date(p.expires_at).getTime();
-        return t > nowMs + weekMs && t <= nowMs + 2 * weekMs;
-      }).length,
-      valid: active.filter((p) => new Date(p.expires_at).getTime() > nowMs + 2 * weekMs).length,
-    };
-  }, [patients, nowMs, weekMs]);
 
   const activities = useMemo((): ActivityEvent[] => {
     const events: ActivityEvent[] = [];
@@ -108,14 +88,6 @@ export default function RightPanel({ patients }: { patients: Patient[] }) {
           sortDate: new Date(p.deleted_at),
         });
       }
-      if (!p.deleted_at && new Date(p.expires_at).getTime() <= nowMs) {
-        events.push({
-          text: <>Ablaufdatum <strong>{p.patient_id}</strong> überschritten</>,
-          time: formatActivityTime(p.expires_at),
-          dotColor: error,
-          sortDate: new Date(p.expires_at),
-        });
-      }
       events.push({
         text: <>Patient <strong>{p.patient_id}</strong> angelegt</>,
         time: formatActivityTime(p.created_at),
@@ -125,44 +97,10 @@ export default function RightPanel({ patients }: { patients: Patient[] }) {
     }
 
     return events.sort((a, b) => b.sortDate.getTime() - a.sortDate.getTime()).slice(0, 8);
-  }, [patients, nowMs, success, info, error]);
-
-  const expiryRows = [
-    { label: 'Bereits abgelaufen', count: expiryStats.expired, color: error },
-    { label: 'Läuft diese Woche ab', count: expiryStats.thisWeek, color: warning },
-    { label: 'Läuft nächste Woche ab', count: expiryStats.nextWeek, color: warning },
-    { label: 'Aktiv & gültig', count: expiryStats.valid, color: success },
-  ];
+  }, [patients, success, info, error]);
 
   return (
     <div className="flex flex-col gap-4">
-      <PanelCard title="Ablaufdaten" icon={<Calendar size={15} />} action="Details">
-        <div className="px-4">
-          {expiryRows.map((row, i) => (
-            <div
-              key={row.label}
-              className={[
-                'flex items-center justify-between py-2',
-                i < expiryRows.length - 1 ? 'border-b border-[var(--mantine-color-default-border)]' : '',
-              ].join(' ')}
-            >
-              <Text size="sm" c="dimmed">{row.label}</Text>
-              <Text
-                size="sm"
-                fw={700}
-                style={{
-                  color: row.count > 0 ? row.color : undefined,
-                  fontVariantNumeric: 'tabular-nums',
-                }}
-                c={row.count > 0 ? undefined : 'dimmed'}
-              >
-                {row.count}
-              </Text>
-            </div>
-          ))}
-        </div>
-      </PanelCard>
-
       <PanelCard title="Letzte Aktivität" icon={<Activity size={15} />} action="Alle">
         <ScrollArea.Autosize mah={260} type="hover">
           <div className="p-1">

@@ -199,12 +199,14 @@ STORAGES = {
 # ==============================================================================
 # DATA RETENTION
 # ==============================================================================
-# Number of days after which patient data is *flagged* as expired. This drives
-# warnings and dashboard badges only — nothing is deleted automatically. See the
-# docstring of patients.tasks.check_data_expiry for why.
+# Only fills the legacy column Patient.expires_at (NOT NULL); nothing reads it.
+# Patient data is NEVER deleted automatically (decision of 2026-08-15): deletion is
+# a manual admin action. An automatic purge keyed on the patient-level date once
+# destroyed recordings made days earlier, with no way to recover them. Do not
+# reintroduce it without a separate expiry clock per AudioFile.
 DATA_RETENTION_DAYS = config('DATA_RETENTION_DAYS', default=7, cast=int)
 
-# Admin email that receives an expiry-warning notification.
+# Admin email that receives the backup result notifications.
 ADMIN_NOTIFICATION_EMAIL = config('ADMIN_NOTIFICATION_EMAIL', default='admin@example.com')
 
 # ==============================================================================
@@ -231,13 +233,7 @@ CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = TIME_ZONE
 CELERY_BEAT_SCHEDULER = 'django_celery_beat.schedulers:DatabaseScheduler'
 
-# Run expiry check every day at 02:00 local time.
-CELERY_BEAT_SCHEDULE = {
-    'check-data-expiry-daily': {
-        'task': 'patients.tasks.check_data_expiry',
-        'schedule': timedelta(hours=24),
-    },
-}
+CELERY_BEAT_SCHEDULE = {}
 
 # ==============================================================================
 # DATABASE BACKUP (Celery periodic task)

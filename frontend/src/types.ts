@@ -19,7 +19,6 @@ export interface Patient {
   pre_op_date: string | null;
   post_op_date: string | null;
   deleted_at: string | null;
-  expires_at: string;
   created_at: string;
   updated_at: string;
   last_activity: string;
@@ -109,7 +108,7 @@ export type PatientStatus =
 
 export type PredictionStatus = 'TODO' | 'INFECTED' | 'HEALTHY' | 'FAILED';
 
-export type ActivityEventType = 'create' | 'upload' | 'export' | 'expiry' | 'delete' | 'edit' | 'view';
+export type ActivityEventType = 'create' | 'upload' | 'export' | 'delete' | 'edit' | 'view';
 
 export interface PatientActivityEvent {
   id: string;

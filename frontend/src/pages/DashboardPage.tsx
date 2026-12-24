@@ -6,7 +6,6 @@ import { getPatients } from '../api/client';
 import { runExport } from '../utils/runExport';
 import type { Patient } from '../types';
 import PatientList, { type DashboardFilter } from '../components/PatientList';
-import AblaufdatenPanel from '../components/AblaufdatenPanel';
 import CreatePatientDialog from '../components/CreatePatientDialog';
 import { useAppData } from '../context/AppDataContext';
 import NoRoleAlert from '../components/NoRoleAlert';
@@ -16,25 +15,17 @@ const FILTER_LABELS: Record<DashboardFilter, string> = {
   PRE_OP: 'Prä-OP',
   POST_OP: 'Post-OP',
   RP: 'RP Vorhersagen',
-  OVERDUE_DELETE: 'Zum Löschen',
-  EXPIRES_THIS_WEEK: 'Läuft diese Woche ab',
-  EXPIRES_NEXT_WEEK: 'Läuft nächste Woche ab',
-  EXPIRES_VALID: 'Aktiv & gültig',
 };
-
-const EXPIRY_FILTERS: DashboardFilter[] = ['OVERDUE_DELETE', 'EXPIRES_THIS_WEEK', 'EXPIRES_NEXT_WEEK', 'EXPIRES_VALID'];
 
 function SummarySegment({
   title,
   value,
-  alert = false,
   active = false,
   tooltip,
   onClick,
 }: {
   title: string;
   value: number;
-  alert?: boolean;
   active?: boolean;
   tooltip?: string;
   onClick: () => void;
@@ -46,20 +37,20 @@ function SummarySegment({
       aria-pressed={active}
       className="flex min-w-0 flex-1 cursor-pointer items-baseline justify-between gap-3 border-0 border-b-2 border-r border-solid bg-transparent px-3 py-2 text-left last:border-r-0 hover:bg-[var(--app-header-bg)]"
       style={{
-        borderBottomColor: active ? (alert ? 'var(--app-danger)' : 'var(--app-primary)') : 'transparent',
+        borderBottomColor: active ? 'var(--app-primary)' : 'transparent',
         borderRightColor: 'var(--app-border)',
         font: 'inherit',
       }}
     >
       <span
         className="truncate text-[13px]"
-        style={{ color: alert ? 'var(--app-danger)' : active ? 'var(--app-primary)' : 'var(--app-text-secondary)', fontWeight: active ? 600 : 400 }}
+        style={{ color: active ? 'var(--app-primary)' : 'var(--app-text-secondary)', fontWeight: active ? 600 : 400 }}
       >
         {title}
       </span>
       <span
         className="text-base font-semibold tabular-nums"
-        style={{ color: alert ? 'var(--app-danger)' : 'var(--app-text)' }}
+        style={{ color: 'var(--app-text)' }}
       >
         {value}
       </span>
@@ -130,7 +121,6 @@ export default function DashboardPage() {
   };
 
   const stats = useMemo(() => {
-    const now = Date.now();
     return {
       total: patients.length,
       waitingPre: patients.filter(
@@ -139,13 +129,11 @@ export default function DashboardPage() {
       waitingPost: patients.filter(
         (p) => p.status === 'POST_OP_STARTED' || p.status === 'POST_OP_DONE',
       ).length,
-      expired: patients.filter((p) => !p.deleted_at && new Date(p.expires_at).getTime() <= now).length,
     };
   }, [patients]);
 
   const todayNotifications = useMemo(() => {
     const todayMs = new Date().setHours(0, 0, 0, 0);
-    const now = Date.now();
     const notifiedIds = new Set<string>();
     for (const p of patients) {
       const updatedMs = new Date(p.updated_at).getTime();
@@ -153,7 +141,6 @@ export default function DashboardPage() {
         (p.status === 'POST_OP_DONE' && updatedMs >= todayMs) ||
         (p.current_prediction_pre !== 'TODO' && p.current_prediction_pre !== 'FAILED' && updatedMs >= todayMs) ||
         (!!p.deleted_at && new Date(p.deleted_at).getTime() >= todayMs) ||
-        (!p.deleted_at && new Date(p.expires_at).getTime() >= todayMs && new Date(p.expires_at).getTime() <= now) ||
         (new Date(p.created_at).getTime() >= todayMs);
       if (hasEvent) notifiedIds.add(p.id);
     }
@@ -233,27 +220,9 @@ export default function DashboardPage() {
           tooltip="Patienten mit abgeschlossenen Post-OP-Aufnahmen"
           onClick={() => handleCardClick('POST_OP')}
         />
-        <SummarySegment
-          title="Zum Löschen"
-          value={stats.expired}
-          alert
-          active={activeFilter !== null && EXPIRY_FILTERS.includes(activeFilter)}
-          tooltip="Patienten mit abgelaufener Datenfrist – Löschung erforderlich"
-          onClick={() => handleCardClick('OVERDUE_DELETE')}
-        />
       </div>
 
-      {activeFilter && EXPIRY_FILTERS.includes(activeFilter) && (
-        <div className="mb-3">
-          <AblaufdatenPanel
-            patients={patients}
-            activeFilter={activeFilter}
-            onSelect={(f) => setActiveFilter(f === activeFilter ? 'OVERDUE_DELETE' : f)}
-          />
-        </div>
-      )}
-
-      {activeFilter && !EXPIRY_FILTERS.includes(activeFilter) && (
+      {activeFilter && (
         <div className="mb-3 flex items-center gap-2 text-[13px] text-[var(--app-text-secondary)]">
           Filter: <strong className="font-semibold text-[var(--app-text)]">{FILTER_LABELS[activeFilter]}</strong>
           <button

@@ -28,14 +28,13 @@ function formatDateLabel(iso: string): string {
 }
 
 // ─── Event categories ─────────────────────────────────────────────────────────
-// System events, user actions and file operations are told apart by marker
-// shape (diamond / circle / square) and an explicit category word, not by
+// User actions and file operations are told apart by marker
+// shape (circle / square) and an explicit category word, not by
 // decorative colored badges. Color is reserved for outcome (success/danger).
 
-type Category = 'system' | 'user' | 'file';
+type Category = 'user' | 'file';
 
 const CATEGORY_LABEL: Record<Category, string> = {
-  system: 'System',
   user: 'Benutzer',
   file: 'Datei',
 };
@@ -47,7 +46,6 @@ const EVENT_CONFIG: Record<ActivityEventType, { category: Category; color: strin
   upload: { category: 'file', color: 'var(--app-success)' },
   export: { category: 'file', color: 'var(--app-primary)' },
   delete: { category: 'file', color: 'var(--app-danger)' },
-  expiry: { category: 'system', color: 'var(--app-danger)' },
 };
 
 const FALLBACK_CONFIG = EVENT_CONFIG.view;
@@ -59,14 +57,12 @@ const FILTER_OPTIONS: { type: ActivityEventType | 'all'; label: string }[] = [
   { type: 'export', label: 'Exporte' },
   { type: 'delete', label: 'Löschungen' },
   { type: 'edit', label: 'Bearbeitet' },
-  { type: 'expiry', label: 'Ablauf' },
   { type: 'view', label: 'Zugriffe' },
 ];
 
 function Marker({ category, color }: { category: Category; color: string }) {
   const base = { width: 9, height: 9, background: color, display: 'block' } as const;
   if (category === 'file') return <span aria-hidden style={{ ...base, borderRadius: 1 }} />;
-  if (category === 'system') return <span aria-hidden style={{ ...base, transform: 'rotate(45deg)', width: 8, height: 8, borderRadius: 1 }} />;
   return <span aria-hidden style={{ ...base, borderRadius: '50%' }} />;
 }
 

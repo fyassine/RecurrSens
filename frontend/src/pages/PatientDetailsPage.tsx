@@ -187,12 +187,6 @@ function PatientHeader({
     setStatus(patient.status);
   }, [patient]);
 
-  const derivedExpiresAt = (dateStr: string) => {
-    const d = new Date(dateStr);
-    d.setDate(d.getDate() + 7);
-    return d.toISOString().slice(0, 10);
-  };
-
   const handleDownload = async () => {
     setDownloading(true);
     try {
@@ -216,7 +210,6 @@ function PatientHeader({
         patient_id: pid,
         status: status,
         created_at: createdAt,
-        expires_at: derivedExpiresAt(createdAt),
       });
       setEditing(false);
       onUpdated();
@@ -307,7 +300,7 @@ function PatientHeader({
         </div>
       )}
 
-      <dl className={`m-0 grid grid-cols-2 gap-x-6 gap-y-2 border-t border-[var(--app-border)] bg-[var(--app-header-bg)] px-4 py-2 ${showCenter ? 'md:grid-cols-5' : 'md:grid-cols-4'}`}>
+      <dl className={`m-0 grid grid-cols-2 gap-x-6 gap-y-2 border-t border-[var(--app-border)] bg-[var(--app-header-bg)] px-4 py-2 ${showCenter ? 'md:grid-cols-4' : 'md:grid-cols-3'}`}>
         {showCenter && (
           <HeaderField label="Zentrum">{patient.center_name ?? patient.center_code ?? '–'}</HeaderField>
         )}
@@ -324,9 +317,6 @@ function PatientHeader({
           ) : (
             formatDate(patient.created_at)
           )}
-        </HeaderField>
-        <HeaderField label="Ablaufdatum">
-          {editing ? formatDate(derivedExpiresAt(createdAt)) : formatDate(patient.expires_at)}
         </HeaderField>
         <HeaderField label="Gelöscht am">{patient.deleted_at ? formatDateTime(patient.deleted_at) : '–'}</HeaderField>
         <HeaderField label="Letzte Aktivität">{formatDateTime(patient.last_activity)}</HeaderField>

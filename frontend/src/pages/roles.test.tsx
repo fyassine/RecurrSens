@@ -63,7 +63,7 @@ describe('roles', () => {
     const dashboard = renderAt('/', 'CENTER_USER');
     await screen.findByText('0042');
     expect(screen.getByRole('button', { name: 'Patient anlegen' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^(patient )?löschen/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /löschen/i })).not.toBeInTheDocument();
     dashboard.unmount();
 
     renderAt('/details/p1', 'CENTER_USER');
@@ -128,4 +128,10 @@ describe('manual upload onto filled slots', () => {
     expect(await screen.findByText(/Schon belegt\. 1 von 2 Dateien wurden bereits/)).toBeInTheDocument();
     await waitFor(() => expect(getPatient).toHaveBeenCalledTimes(2));
   });
+});
+
+it('marks a deleted patient in the list', async () => {
+  vi.mocked(getPatients).mockResolvedValue([{ ...patient, deleted_at: '2026-01-02T10:00:00Z' } as Patient]);
+  renderAt('/', 'SUPER_ADMIN');
+  expect(await screen.findByText('Gelöscht')).toBeInTheDocument();
 });

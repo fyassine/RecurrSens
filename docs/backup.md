@@ -141,18 +141,18 @@ routine data pulls, since this is patient medical data.
 
 ### Recommended: `/api/export/`
 
-- `GET /api/export/` — requires a JWT for a user with the `SUPER_ADMIN`
-  role (`backend/patients/views.py` `ExportView`, `backend/patients/urls.py`).
+- `GET /api/export/` — use a JWT of a `SUPER_ADMIN` to get every center
+  (`backend/patients/views.py` `ExportView`, `backend/patients/urls.py`).
 - Optional `?ids=<uuid,uuid,...>` to export specific patients; omit for all
   non-deleted patients.
 - Returns a ZIP containing:
   - `metadata.csv` — one row per patient: `PatientenID, Status,
     PraeOP_Datum, PostOP_Datum, Anzahl_PraeOP_Aufnahmen,
     Anzahl_PostOP_Aufnahmen, Erstellt_am`
-  - Audio per patient at `{patient_id}/prae_op/{exercise_id}.{ext}` and
+  - Audio per patient at `{patient_id}/prae_op[_{n}]/{exercise_id}.{ext}` and
     `{patient_id}/post_op_{session_number}/{exercise_id}.{ext}`
-- Each export writes a `PatientAuditLog` entry and sets
-  `last_exported_at` on each patient (gates data-retention auto-deletion).
+- Each completed export writes a `PatientAuditLog` entry, sets
+  `last_exported_at` on each patient and marks the recordings as downloaded.
 
 ```bash
 curl -H "Authorization: Bearer <access_token>" https://<your-domain>/api/export/ -o export.zip

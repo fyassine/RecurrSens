@@ -59,13 +59,6 @@ class PatientModelTest(TestCase):
         delta = patient.expires_at - patient.created_at
         self.assertAlmostEqual(delta.days, retention, delta=1)
 
-    def test_is_expiring_soon(self):
-        from datetime import timedelta
-
-        patient = Patient.objects.create(patient_id='SOON-001')
-        patient.expires_at = timezone.now() + timedelta(hours=12)
-        self.assertTrue(patient.is_expiring_soon)
-
     def test_patient_unique_patient_id(self):
         Patient.objects.create(patient_id='UNIQUE-001')
         with self.assertRaises(IntegrityError):
