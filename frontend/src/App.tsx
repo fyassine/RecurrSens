@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { AppDataContext } from './context/AppDataContext';
+import { AppDataContext, type RoleStatus } from './context/AppDataContext';
 import type { Patient } from './types';
 import { useTailwindDarkMirror } from './lib/colorScheme';
 import LoginPage from './pages/LoginPage';
@@ -12,7 +12,7 @@ import LiveDemo from './pages/LiveDemo';
 import AnalytikPage from './pages/AnalytikPage';
 import EinstellungenPage from './pages/EinstellungenPage';
 import AppShell from './components/layout/AppShell';
-import { isLoggedIn, getMe, getUserRole, type UserRole } from './api/client';
+import { isLoggedIn, getMe, type UserRole } from './api/client';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   if (!isLoggedIn()) {
@@ -26,7 +26,8 @@ export default function App() {
 
   const [notificationCount, setNotificationCount] = useState(0);
   const [patients, setPatients] = useState<Patient[]>([]);
-  const [userRole, setUserRole] = useState<UserRole>(() => getUserRole());
+  const [userRole, setUserRole] = useState<UserRole | null>(null);
+  const [roleStatus, setRoleStatus] = useState<RoleStatus>('loading');
   const [centerName, setCenterName] = useState<string | null>(null);
   const [centerCode, setCenterCode] = useState<string | null>(null);
   useEffect(() => {
@@ -42,11 +43,13 @@ export default function App() {
         const data = await getMe();
         if (cancelled) return;
         setUserRole(data.role);
+        setRoleStatus('loaded');
         setCenterName(data.center_name);
         setCenterCode(data.center_code);
       } catch {
         if (cancelled) return;
-        setUserRole(getUserRole());
+        setUserRole(null);
+        setRoleStatus('error');
         setCenterName(null);
         setCenterCode(null);
       }
@@ -67,6 +70,8 @@ export default function App() {
         setPatients,
         userRole,
         setUserRole,
+        roleStatus,
+        setRoleStatus,
         centerName,
         setCenterName,
         centerCode,

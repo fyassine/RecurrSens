@@ -15,6 +15,7 @@ import uuid
 from datetime import timedelta
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator, RegexValidator
 from django.db import models
 from django.utils import timezone
@@ -84,7 +85,7 @@ class UserProfile(models.Model):
     role = models.CharField(
         max_length=20,
         choices=Role.choices,
-        default=Role.SUPER_ADMIN,
+        default=Role.CENTER_USER,
         verbose_name='Rolle',
     )
     center = models.ForeignKey(
@@ -103,6 +104,11 @@ class UserProfile(models.Model):
 
     def __str__(self):
         return f'{self.user.username} ({self.get_role_display()})'  # type: ignore[attr-defined]
+
+    def clean(self):
+        super().clean()
+        if self.role == self.Role.CENTER_USER and self.center_id is None:
+            raise ValidationError({'center': 'Für Zentrum-Benutzer ist ein Zentrum erforderlich.'})
 
 
 class LoginHistory(models.Model):

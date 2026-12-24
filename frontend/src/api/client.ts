@@ -97,7 +97,8 @@ export type UserRole = 'SUPER_ADMIN' | 'CENTER_USER';
 
 export type MeResponse = {
   username: string;
-  role: UserRole;
+  /** `null`: the account has no role and may not use the dashboard. */
+  role: UserRole | null;
   center_id: string | null;
   center_name: string | null;
   center_code: string | null;
@@ -118,11 +119,12 @@ function decodeJwtPayload(token: string): Record<string, unknown> | null {
   }
 }
 
-export function getUserRole(): UserRole {
+// Token claims can be stale; the dashboard takes the role from `getMe()`.
+export function getUserRole(): UserRole | null {
   const token = localStorage.getItem('access_token');
-  if (!token) return 'SUPER_ADMIN';
-  const payload = decodeJwtPayload(token);
-  return (payload?.role as UserRole) ?? 'SUPER_ADMIN';
+  if (!token) return null;
+  const role = decodeJwtPayload(token)?.role;
+  return role === 'SUPER_ADMIN' || role === 'CENTER_USER' ? role : null;
 }
 
 export function isSuperAdmin(): boolean {
@@ -169,7 +171,7 @@ export type AccountInfo = {
   first_name: string;
   last_name: string;
   date_joined: string;
-  role: UserRole;
+  role: UserRole | null;
   center_id: string | null;
   center_name: string | null;
   center_code: string | null;
@@ -358,14 +360,13 @@ function audioFilename(file: Blob, stem = 'recording'): string {
   return `${stem}.${ext}`;
 }
 
-export async function uploadAudio(
-  token: string,
+function audioUploadForm(
   file: Blob,
   exerciseId: string,
   sessionId?: string,
   deviceInfo?: RecordingDeviceInfo,
   attempts?: RecordingAttempts,
-): Promise<void> {
+): FormData {
   const formData = new FormData();
   const filename = audioFilename(file);
   formData.append('file', file, filename);
@@ -379,7 +380,40 @@ export async function uploadAudio(
   if (attempts) {
     formData.append('recording_attempts', JSON.stringify(attempts));
   }
+  return formData;
+}
+
+/** Patient-link upload. Must never carry a JWT. */
+export async function uploadAudio(
+  token: string,
+  file: Blob,
+  exerciseId: string,
+  sessionId?: string,
+  deviceInfo?: RecordingDeviceInfo,
+  attempts?: RecordingAttempts,
+): Promise<void> {
+  const formData = audioUploadForm(file, exerciseId, sessionId, deviceInfo, attempts);
   await publicApi.post(`/p/${token}/audio/upload/`, formData);
+}
+
+/** Manual upload from the dashboard: the JWT is what tells the server it is staff. */
+export async function uploadAudioAsStaff(
+  token: string,
+  file: Blob,
+  exerciseId: string,
+  sessionId?: string,
+  deviceInfo?: RecordingDeviceInfo,
+): Promise<void> {
+  // Without a token the request would silently count as the patient's.
+  if (!accessToken) throw new Error('Not logged in');
+  const formData = audioUploadForm(file, exerciseId, sessionId, deviceInfo);
+  await api.post(`/p/${token}/audio/upload/`, formData);
+}
+
+/** The server's own error text (`{error: …}`), e.g. for a 409 on a filled slot. */
+export function getApiError(err: unknown): string | undefined {
+  const message = (err as { response?: { data?: { error?: unknown } } } | null)?.response?.data?.error;
+  return typeof message === 'string' ? message : undefined;
 }
 
 // ---------------------------------------------------------------------------

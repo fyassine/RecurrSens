@@ -15,6 +15,7 @@ import contextlib
 import logging
 from contextvars import ContextVar
 
+from django.db import transaction
 from django.db.models.signals import post_save, pre_delete
 from django.dispatch import receiver
 
@@ -30,12 +31,21 @@ logger = logging.getLogger(__name__)
 # `deletion_reason(...)`; anything undeclared is a genuine admin action.
 _deletion_reason: ContextVar[str] = ContextVar('deletion_reason', default='admin')
 
+# Username of the logged-in staff member uploading or replacing audio; None means
+# the request came through the patient link.
+_staff_actor: ContextVar[str | None] = ContextVar('staff_actor', default=None)
+
 DELETION_LABELS = {
     'admin': ('1 {phase} Aufnahme manuell entfernt', PatientAuditLog.Actor.ADMIN, 'admin'),
     'rerecord': (
         '1 {phase} Aufnahme durch neue Aufnahme ersetzt',
         PatientAuditLog.Actor.PATIENT,
         'Patient (Neuaufnahme)',
+    ),
+    'staff_replace': (
+        '1 {phase} Aufnahme durch neuen Upload ersetzt',
+        PatientAuditLog.Actor.ADMIN,
+        'admin',
     ),
     'retention': (
         '1 {phase} Aufnahme automatisch gelöscht (Ablauffrist)',
@@ -55,6 +65,16 @@ def deletion_reason(reason: str):
         _deletion_reason.reset(token)
 
 
+@contextlib.contextmanager
+def staff_actor(username: str | None):
+    """Attribute audio changes to a staff member instead of the patient."""
+    token = _staff_actor.set(username)
+    try:
+        yield
+    finally:
+        _staff_actor.reset(token)
+
+
 # ---------------------------------------------------------------------------
 # Patient creation
 # ---------------------------------------------------------------------------
@@ -66,28 +86,30 @@ def log_patient_create(sender, instance: Patient, created: bool, **kwargs):
     if not created:
         return
     try:
-        PatientAuditLog.objects.create(
-            patient=instance,
-            event_type=PatientAuditLog.EventType.CREATE,
-            event='Patient angelegt',
-            detail='Neuer Patienteneintrag erstellt',
-            files=[],
-            actor=PatientAuditLog.Actor.ADMIN,
-            actor_name='admin',  # actor resolved from request context where possible
-        )
-        # Also write the scheduled-expiry system event immediately
-        PatientAuditLog.objects.create(
-            patient=instance,
-            event_type=PatientAuditLog.EventType.EXPIRY,
-            event='Automatische Ablaufmarkierung geplant',
-            detail=(
-                f'Datensatz zum Löschen vorgemerkt '
-                f'(Ablauf: {instance.expires_at.strftime("%d.%m.%Y")})'
-            ),
-            files=[],
-            actor=PatientAuditLog.Actor.SYSTEM,
-            actor_name='System',
-        )
+        # Savepoint: callers hold a transaction, which a failed insert must not break.
+        with transaction.atomic():
+            PatientAuditLog.objects.create(
+                patient=instance,
+                event_type=PatientAuditLog.EventType.CREATE,
+                event='Patient angelegt',
+                detail='Neuer Patienteneintrag erstellt',
+                files=[],
+                actor=PatientAuditLog.Actor.ADMIN,
+                actor_name='admin',  # actor resolved from request context where possible
+            )
+            # Also write the scheduled-expiry system event immediately
+            PatientAuditLog.objects.create(
+                patient=instance,
+                event_type=PatientAuditLog.EventType.EXPIRY,
+                event='Automatische Ablaufmarkierung geplant',
+                detail=(
+                    f'Datensatz zum Löschen vorgemerkt '
+                    f'(Ablauf: {instance.expires_at.strftime("%d.%m.%Y")})'
+                ),
+                files=[],
+                actor=PatientAuditLog.Actor.SYSTEM,
+                actor_name='System',
+            )
     except Exception:
         # Audit log failures must never break the primary save path
         logger.exception('Failed to write create audit log for patient %s', instance.patient_id)
@@ -113,15 +135,19 @@ def log_audio_upload(sender, instance: AudioFile, created: bool, **kwargs):
         if device_summary:
             detail_msg += f' ({device_summary})'
 
-        PatientAuditLog.objects.create(
-            patient=instance.patient,
-            event_type=PatientAuditLog.EventType.UPLOAD,
-            event=f'{phase_label} Aufnahme hochgeladen',
-            detail=detail_msg,
-            files=[file_name],
-            actor=PatientAuditLog.Actor.PATIENT,
-            actor_name=f'{instance.patient.patient_id} (Patient)',
-        )
+        username = _staff_actor.get()
+        with transaction.atomic():
+            PatientAuditLog.objects.create(
+                patient=instance.patient,
+                event_type=PatientAuditLog.EventType.UPLOAD,
+                event=f'{phase_label} Aufnahme hochgeladen',
+                detail=detail_msg,
+                files=[file_name],
+                actor=(
+                    PatientAuditLog.Actor.ADMIN if username else PatientAuditLog.Actor.PATIENT
+                ),
+                actor_name=username or f'{instance.patient.patient_id} (Patient)',
+            )
     except Exception:
         logger.exception('Failed to write upload audit log for audio file %s', instance.id)
 
@@ -146,14 +172,18 @@ def log_audio_delete(sender, instance: AudioFile, **kwargs):
         reason = _deletion_reason.get()
         detail_tpl, actor, actor_name = DELETION_LABELS.get(reason, DELETION_LABELS['admin'])
 
-        PatientAuditLog.objects.create(
-            patient=instance.patient,
-            event_type=PatientAuditLog.EventType.DELETE,
-            event='Aufnahme gelöscht',
-            detail=detail_tpl.format(phase=phase_label),
-            files=[file_name],
-            actor=actor,
-            actor_name=actor_name,
-        )
+        if reason == 'staff_replace':
+            actor_name = _staff_actor.get() or actor_name
+
+        with transaction.atomic():
+            PatientAuditLog.objects.create(
+                patient=instance.patient,
+                event_type=PatientAuditLog.EventType.DELETE,
+                event='Aufnahme gelöscht',
+                detail=detail_tpl.format(phase=phase_label),
+                files=[file_name],
+                actor=actor,
+                actor_name=actor_name,
+            )
     except Exception:
         logger.exception('Failed to write delete audit log for audio file %s', instance.id)

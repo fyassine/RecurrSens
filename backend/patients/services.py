@@ -29,12 +29,13 @@ from django.contrib.auth.models import update_last_login
 from django.core import signing
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.template.loader import render_to_string
 from django.utils import timezone
 from user_agents import parse as parse_ua
 from weasyprint import HTML
 
-from .models import Center, Exercise, LoginHistory, Patient, RecordingSession
+from .models import AudioFile, Center, Exercise, LoginHistory, Patient, RecordingSession
 from .permissions import _get_center, _get_role
 
 logger = logging.getLogger(__name__)
@@ -207,6 +208,41 @@ def verify_audio_stream_token(file_id, token: str) -> bool:
     except signing.BadSignature:
         return False
     return value == str(file_id)
+
+
+# =============================================================================
+# Recording slots
+# =============================================================================
+#
+# A slot is (patient, phase, session, exercise). Everything that writes a slot
+# holds the patient's row lock, so "is it free?", the S3 write and the DB change
+# cannot interleave.
+
+RECORDING_EXISTS_MESSAGE = (
+    'Für diese Übung existiert bereits eine Aufnahme. '
+    'Nur Super-Admins dürfen Aufnahmen ersetzen.'
+)
+TARGET_OCCUPIED_MESSAGE = 'Im Ziel existiert bereits eine Aufnahme für diese Übung.'
+
+
+def lock_patient(patient_id) -> Patient:
+    """Lock and re-read the patient. Must run inside a transaction."""
+    return Patient.objects.select_for_update().get(pk=patient_id)
+
+
+def recording_exists(
+    patient, phase: str, session, exercise_id: str, storage_key: str, exclude_pk=None
+) -> bool:
+    """True if the slot or the storage key is already used by a recording."""
+    slot = Q(patient=patient, phase=phase, session=session, exercise_id=exercise_id)
+    return AudioFile.objects.filter(slot | Q(storage_key=storage_key)).exclude(pk=exclude_pk).exists()
+
+
+def delete_unreferenced_audio(key: str) -> None:
+    """Clean up an upload whose DB record could not be written."""
+    # A rolled-back replacement leaves the earlier record pointing at this key.
+    if not AudioFile.objects.filter(storage_key=key).exists():
+        delete_audio_from_s3(key)
 
 
 # =============================================================================

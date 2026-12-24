@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { renderWithProviders } from '../test/render';
 import type { PatientDetail, RecordingSession } from '../types';
-import { advancePublicPatient, getPatient, uploadAudio } from '../api/client';
+import { advancePublicPatient, getPatient, uploadAudioAsStaff } from '../api/client';
 import PatientDetailsPage from './PatientDetailsPage';
 
 vi.mock('../api/client', async (importOriginal) => ({
@@ -12,7 +12,7 @@ vi.mock('../api/client', async (importOriginal) => ({
   getExercises: vi.fn().mockResolvedValue([
     { exercise_id: 'a_n', title: 'Vokal A', description: '', example_audio_url: '' },
   ]),
-  uploadAudio: vi.fn().mockResolvedValue({}),
+  uploadAudioAsStaff: vi.fn().mockResolvedValue({}),
   advancePatient: vi.fn(),
   advancePublicPatient: vi.fn().mockResolvedValue(undefined),
 }));
@@ -62,13 +62,13 @@ describe('manual upload into a post-op visit', () => {
 
   it('completes the active visit, which starts its AI analysis', async () => {
     await uploadInto('Post-OP 2');
-    expect(vi.mocked(uploadAudio).mock.calls[0][3]).toBe('s2');
+    expect(vi.mocked(uploadAudioAsStaff).mock.calls[0][3]).toBe('s2');
     expect(advancePublicPatient).toHaveBeenCalledWith('p1');
   });
 
   it('does not complete anything when an earlier visit is topped up', async () => {
     await uploadInto('Post-OP 1');
-    expect(vi.mocked(uploadAudio).mock.calls[0][3]).toBe('s1');
+    expect(vi.mocked(uploadAudioAsStaff).mock.calls[0][3]).toBe('s1');
     expect(advancePublicPatient).not.toHaveBeenCalled();
   });
 });
