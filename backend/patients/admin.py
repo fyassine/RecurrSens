@@ -34,8 +34,8 @@ class RecordingSessionInline(admin.TabularInline):
 
     model = RecordingSession
     extra = 0
-    readonly_fields = ('id', 'phase', 'session_number', 'created_at')
-    fields = ('phase', 'session_number', 'created_at', 'visit_date')
+    readonly_fields = ('id', 'phase', 'session_number', 'created_at', 'prediction')
+    fields = ('phase', 'session_number', 'created_at', 'visit_date', 'prediction')
 
 
 @admin.action(description='Audiodaten löschen (Soft Delete)')
@@ -92,7 +92,7 @@ class PatientAdmin(admin.ModelAdmin):
             },
         ),
         (
-            'Prä-OP KI-Ergebnisse',
+            'Prä-OP KI-Ergebnisse (Altbestand, ohne Besuchszuordnung)',
             {
                 'fields': (
                     'pre_op_date',
@@ -106,7 +106,7 @@ class PatientAdmin(admin.ModelAdmin):
             },
         ),
         (
-            'Post-OP KI-Ergebnisse',
+            'Post-OP KI-Ergebnisse (Altbestand, ohne Besuchszuordnung)',
             {
                 'fields': (
                     'post_op_date',
@@ -156,10 +156,27 @@ class PatientAdmin(admin.ModelAdmin):
 class RecordingSessionAdmin(admin.ModelAdmin):
     """Admin configuration for RecordingSession model."""
 
-    list_display = ('patient', 'phase', 'session_number', 'created_at', 'visit_date')
-    list_filter = ('phase',)
+    list_display = (
+        'patient',
+        'phase',
+        'session_number',
+        'created_at',
+        'visit_date',
+        'prediction',
+        'ai_percentage_rp',
+    )
+    list_filter = ('phase', 'prediction')
     search_fields = ('patient__patient_id',)
-    readonly_fields = ('id', 'created_at')
+    readonly_fields = (
+        'id',
+        'created_at',
+        'prediction',
+        'ai_percentage_rp',
+        'gradcam_prediction',
+        'gradcam_percentage',
+        'ai_reasoning',
+        'ai_analyzed_at',
+    )
     raw_id_fields = ('patient',)
 
 

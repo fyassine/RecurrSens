@@ -47,7 +47,13 @@ const PREDICTION_CONFIG: Record<PredictionStatus, { label: string; tone: Tone }>
   TODO: { label: 'Ausstehend...', tone: 'neutral' },
   INFECTED: { label: 'RP', tone: 'danger' },
   HEALTHY: { label: 'Keine RP', tone: 'success' },
+  FAILED: { label: 'Fehlgeschlagen', tone: 'neutral' },
 };
+
+export function PredictionLabel({ value }: { value: PredictionStatus }) {
+  const c = PREDICTION_CONFIG[value] ?? PREDICTION_CONFIG.TODO;
+  return <StatusLabel tone={c.tone}>{c.label}</StatusLabel>;
+}
 
 export function PredictionBadge({
   value,

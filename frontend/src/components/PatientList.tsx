@@ -110,7 +110,7 @@ export default function PatientList({
         case 'POST_OP':
           return p.status === 'POST_OP_STARTED' || p.status === 'POST_OP_DONE';
         case 'RP':
-          return p.prediction_pre === 'INFECTED' || p.prediction_post === 'INFECTED';
+          return p.current_prediction_pre === 'INFECTED' || p.current_prediction_post === 'INFECTED';
         case 'OVERDUE_DELETE':
           return !p.deleted_at && new Date(p.expires_at).getTime() <= nowMs;
         case 'EXPIRES_THIS_WEEK': {
@@ -149,7 +149,7 @@ export default function PatientList({
   const toInternalPage = (d: number) => Math.max(0, Math.min(totalPages - 1, d - 1));
 
   const rpCount = useMemo(
-    () => sorted.filter((p) => p.prediction_pre === 'INFECTED' || p.prediction_post === 'INFECTED').length,
+    () => sorted.filter((p) => p.current_prediction_pre === 'INFECTED' || p.current_prediction_post === 'INFECTED').length,
     [sorted],
   );
 
@@ -321,7 +321,7 @@ export default function PatientList({
             </Table.Thead>
             <Table.Tbody>
               {paginated.map((p) => {
-                const isRP = p.prediction_pre === 'INFECTED' || p.prediction_post === 'INFECTED';
+                const isRP = p.current_prediction_pre === 'INFECTED' || p.current_prediction_post === 'INFECTED';
                 const expiresAtMs = new Date(p.expires_at).getTime();
                 const isExpired = !p.deleted_at && expiresAtMs <= nowMs;
                 const isExpiringSoon = !isExpired && expiresAtMs <= warningThresholdMs;

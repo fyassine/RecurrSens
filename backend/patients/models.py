@@ -284,6 +284,29 @@ class Patient(models.Model):
     def __str__(self):
         return f'Patient {self.patient_id} ({self.get_status_display()})'
 
+    def current_prediction(self, phase: str) -> str:
+        """
+        Latest valid prediction of the phase: newest visit first, then the legacy value.
+
+        A failed analysis must not hide an earlier RP finding on the dashboards,
+        so FAILED is only returned when there is no valid result at all.
+        Filters in Python so that a prefetched `sessions` is reused.
+        """
+        valid = (self.PredictionStatus.INFECTED, self.PredictionStatus.HEALTHY)
+        sessions = sorted(
+            (s for s in self.sessions.all() if s.phase == phase),
+            key=lambda s: s.session_number,
+            reverse=True,
+        )
+        legacy = self.prediction_pre if phase == 'PRE_OP' else self.prediction_post
+        predictions = [*(s.prediction for s in sessions), legacy]
+        for prediction in predictions:
+            if prediction in valid:
+                return prediction
+        if self.PredictionStatus.FAILED in predictions:
+            return self.PredictionStatus.FAILED.value
+        return legacy
+
     def save(self, *args, **kwargs):
         if not self.expires_at:
             retention_days = getattr(settings, 'DATA_RETENTION_DAYS', 7)
@@ -389,6 +412,30 @@ class RecordingSession(models.Model):
             'Datum dieses Aufnahmetermins (für Follow-up-Sitzungen; '
             'Sitzung 1 verwendet weiterhin Patient.pre_op_date/post_op_date).'
         ),
+    )
+
+    # --- AI results for the recordings of this visit only ---
+    prediction = models.CharField(
+        max_length=10,
+        choices=Patient.PredictionStatus.choices,
+        default=Patient.PredictionStatus.TODO,
+        verbose_name='KI-Vorhersage',
+    )
+    ai_percentage_rp = models.FloatField(
+        null=True, blank=True, verbose_name='KI Wahrscheinlichkeit (%)'
+    )
+    gradcam_prediction = models.CharField(
+        max_length=20, blank=True, default='', verbose_name='GradCAM Vorhersage'
+    )
+    gradcam_percentage = models.FloatField(
+        null=True, blank=True, verbose_name='GradCAM Wahrscheinlichkeit (%)'
+    )
+    ai_reasoning = models.TextField(blank=True, default='', verbose_name='KI-Begründung')
+    ai_analyzed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name='KI-Analyse am',
+        help_text='Zeitpunkt, zu dem das Ergebnis oder der Fehlschlag gespeichert wurde',
     )
 
     class Meta:

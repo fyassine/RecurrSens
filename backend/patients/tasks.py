@@ -4,7 +4,7 @@ Celery tasks for async operations.
 Primary task: run_inference_task
   - Called when a patient completes PRE_OP or POST_OP recordings
   - Sends audio keys to the inference service
-  - Stores prediction results back on the Patient model
+  - Stores prediction results on the analysed RecordingSession
 """
 
 import base64
@@ -26,21 +26,26 @@ logger = logging.getLogger(__name__)
 
 
 @shared_task(bind=True, max_retries=3, default_retry_delay=30)
-def run_inference_task(self, patient_id: str, phase: str):
+def run_inference_task(self, patient_id: str, phase: str, session_id: str | None = None):
     """
-    Run AI inference for a patient's audio recordings.
+    Run AI inference for the recordings of one visit.
 
     Args:
         patient_id: UUID string of the patient
         phase: 'PRE_OP' or 'POST_OP'
+        session_id: UUID string of the RecordingSession to analyse. Optional because
+            messages queued before this argument existed carry only two arguments;
+            those fall back to the phase's active session.
 
     This task calls two external inference endpoints:
         - /predict: Returns classification prediction + percentage
         - /reasoning: Returns AI explanation text
 
-    Results are stored on the Patient model's AI fields.
+    Results are stored on the analysed RecordingSession. Only a phase without any
+    session (patients predating RecordingSession) writes the legacy Patient fields.
     """
-    from .models import AudioFile, Patient
+    from .models import AudioFile, Patient, RecordingSession
+    from .services import get_active_session
 
     try:
         patient = Patient.objects.get(id=patient_id)
@@ -48,12 +53,38 @@ def run_inference_task(self, patient_id: str, phase: str):
         logger.error(f'Inference task: Patient {patient_id} not found')
         return
 
-    # Get audio storage keys for this phase
-    audio_files = AudioFile.objects.filter(patient=patient, phase=phase)
-    keys = list(audio_files.values_list('storage_key', flat=True))
+    if session_id:
+        session = RecordingSession.objects.filter(
+            id=session_id, patient=patient, phase=phase
+        ).first()
+        if session is None:
+            logger.error(
+                f'Inference task: session {session_id} does not belong to '
+                f'patient {patient.id} phase {phase}'
+            )
+            return
+    else:
+        session = get_active_session(patient, phase)
+
+    if session:
+        # No fallback to session-less recordings: which visit they belong to is unknown.
+        audio_files = AudioFile.objects.filter(patient=patient, session=session)
+    else:
+        legacy = (
+            patient.prediction_pre if phase == 'PRE_OP' else patient.prediction_post
+        )
+        if legacy not in (Patient.PredictionStatus.TODO, Patient.PredictionStatus.FAILED):
+            logger.warning(
+                f'Inference task: keeping existing legacy result for {patient.id} ({phase})'
+            )
+            return
+        audio_files = AudioFile.objects.filter(patient=patient, phase=phase, session__isnull=True)
+
+    target = f'{patient.id} ({phase}, session {session.id if session else None})'
+    keys = list(dict.fromkeys(audio_files.values_list('storage_key', flat=True)))
 
     if not keys:
-        logger.warning(f'No audio files for patient {patient.id} phase {phase}')
+        logger.warning(f'No audio files for {target}')
         return
 
     inference_url = settings.INFERENCE_SERVICE_URL
@@ -63,7 +94,6 @@ def run_inference_task(self, patient_id: str, phase: str):
     }
 
     # --- Call prediction endpoint ---
-    prediction_result = None
     try:
         response = requests.post(
             f'{inference_url}/predict',
@@ -72,25 +102,32 @@ def run_inference_task(self, patient_id: str, phase: str):
         )
         response.raise_for_status()
         prediction_result = response.json()
-        logger.info(f'Inference prediction for {patient.id} ({phase}): {prediction_result}')
+        logger.info(f'Inference prediction for {target}: {prediction_result}')
     except requests.RequestException as e:
-        logger.error(f'Inference prediction failed for {patient.id} ({phase}): {e}')
+        logger.error(f'Inference prediction failed for {target}: {e}')
         # Retry on failure
         try:
-            self.retry(exc=e)
+            # No exc=: with it, Celery re-raises that exception once retries are
+            # used up instead of MaxRetriesExceededError.
+            self.retry()
         except self.MaxRetriesExceededError:
             # Permanent failure: mark the prediction so the record isn't left
             # stuck at TODO forever, and surface it for manual review.
-            field = 'prediction_pre' if phase == 'PRE_OP' else 'prediction_post'
-            setattr(patient, field, Patient.PredictionStatus.FAILED)
-            patient.save(update_fields=[field])
-            logger.error(
-                f'Max retries exceeded for prediction {patient.id} ({phase}); marked {field}=FAILED'
+            _store_inference_result(
+                patient, phase, session, prediction=Patient.PredictionStatus.FAILED
             )
+            logger.error(f'Max retries exceeded for prediction {target}; marked FAILED')
             return
 
+    film = (prediction_result or {}).get('film_classifier') or {}
+    if not film.get('prediction'):
+        # Writing this would replace an earlier result of the visit with nothing.
+        logger.error(f'Inference response without prediction for {target}; nothing stored')
+        return
+    gradcam = prediction_result.get('gradcam_pro') or {}
+
     # --- Call reasoning endpoint ---
-    reasoning_result = None
+    reasoning = ''
     try:
         response = requests.post(
             f'{inference_url}/reasoning',
@@ -99,56 +136,58 @@ def run_inference_task(self, patient_id: str, phase: str):
         )
         response.raise_for_status()
         reasoning_result = response.json()
-        logger.info(f'Inference reasoning for {patient.id} ({phase}): {reasoning_result}')
+        logger.info(f'Inference reasoning for {target}: {reasoning_result}')
+        reasoning = (reasoning_result or {}).get('text') or ''
     except requests.RequestException as e:
-        logger.error(f'Inference reasoning failed for {patient.id} ({phase}): {e}')
+        logger.error(f'Inference reasoning failed for {target}: {e}')
 
-    # --- Store results ---
-    update_fields = []
+    _store_inference_result(
+        patient,
+        phase,
+        session,
+        prediction=film['prediction'],
+        ai_percentage_rp=film.get('percentage'),
+        gradcam_prediction=gradcam.get('prediction') or '',
+        gradcam_percentage=gradcam.get('percentage'),
+        ai_reasoning=reasoning,
+    )
+    logger.info(f'Saved inference results for {target}')
 
-    if prediction_result:
-        film = prediction_result.get('film_classifier', {})
-        gradcam = prediction_result.get('gradcam_pro', {})
 
-        if phase == 'PRE_OP':
-            patient.prediction_pre = film.get('prediction', 'TODO')
-            patient.ai_percentage_rp_pre = film.get('percentage')
-            patient.gradcam_prediction_pre = gradcam.get('prediction', '')
-            patient.gradcam_percentage_pre = gradcam.get('percentage')
-            update_fields.extend(
-                [
-                    'prediction_pre',
-                    'ai_percentage_rp_pre',
-                    'gradcam_prediction_pre',
-                    'gradcam_percentage_pre',
-                ]
-            )
-        else:
-            patient.prediction_post = film.get('prediction', 'TODO')
-            patient.ai_percentage_rp_post = film.get('percentage')
-            patient.gradcam_prediction_post = gradcam.get('prediction', '')
-            patient.gradcam_percentage_post = gradcam.get('percentage')
-            update_fields.extend(
-                [
-                    'prediction_post',
-                    'ai_percentage_rp_post',
-                    'gradcam_prediction_post',
-                    'gradcam_percentage_post',
-                ]
-            )
+def _store_inference_result(
+    patient,
+    phase: str,
+    session,
+    *,
+    prediction: str,
+    ai_percentage_rp: float | None = None,
+    gradcam_prediction: str = '',
+    gradcam_percentage: float | None = None,
+    ai_reasoning: str = '',
+):
+    """
+    Write one run's result as a whole, so nothing from a previous run survives.
 
-    if reasoning_result:
-        text = reasoning_result.get('text', '')
-        if phase == 'PRE_OP':
-            patient.ai_reasoning_pre = text
-            update_fields.append('ai_reasoning_pre')
-        else:
-            patient.ai_reasoning_post = text
-            update_fields.append('ai_reasoning_post')
+    Goes to *session* if given, else to the legacy `<name>_pre/_post` Patient fields.
+    """
+    values = {
+        'prediction': prediction,
+        'ai_percentage_rp': ai_percentage_rp,
+        'gradcam_prediction': gradcam_prediction,
+        'gradcam_percentage': gradcam_percentage,
+        'ai_reasoning': ai_reasoning,
+    }
+    if session:
+        obj = session
+        values['ai_analyzed_at'] = timezone.now()
+    else:
+        obj = patient
+        suffix = 'pre' if phase == 'PRE_OP' else 'post'
+        values = {f'{name}_{suffix}': value for name, value in values.items()}
 
-    if update_fields:
-        patient.save(update_fields=update_fields)
-        logger.info(f'Saved inference results for {patient.id} ({phase}): updated {update_fields}')
+    for field, value in values.items():
+        setattr(obj, field, value)
+    obj.save(update_fields=list(values))
 
 
 @shared_task

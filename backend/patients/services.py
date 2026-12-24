@@ -282,6 +282,17 @@ def get_active_session(patient: Patient, phase: str) -> RecordingSession | None:
     )
 
 
+def trigger_inference(patient: Patient, phase: str) -> None:
+    """Queue AI inference for the visit just completed (the phase's active session)."""
+    try:
+        from .tasks import run_inference_task
+
+        session = get_active_session(patient, phase)
+        run_inference_task.delay(str(patient.id), phase, str(session.id) if session else None)
+    except Exception as e:
+        logger.error(f'Failed to trigger inference for patient {patient.id}: {e}')
+
+
 def advance_patient_step(patient: Patient) -> Patient:
     """
     Advance a patient to the next workflow step.
@@ -370,13 +381,8 @@ def advance_patient_step(patient: Patient) -> Patient:
 
     # Trigger async inference tasks
     if next_status in (Patient.Status.PRE_OP_DONE, Patient.Status.POST_OP_DONE):
-        try:
-            from .tasks import run_inference_task
-
-            phase = 'PRE_OP' if next_status == Patient.Status.PRE_OP_DONE else 'POST_OP'
-            run_inference_task.delay(str(patient.id), phase)
-        except Exception as e:
-            logger.error(f'Failed to trigger inference for patient {patient.id}: {e}')
+        phase = 'PRE_OP' if next_status == Patient.Status.PRE_OP_DONE else 'POST_OP'
+        trigger_inference(patient, phase)
 
     logger.info(f'Patient {patient.id} advanced from {current} to {next_status}')
     return patient
@@ -460,9 +466,9 @@ def check_completeness(patient: Patient) -> dict:
         missing.append(f'postOpAudio:{",".join(missing_post)}')
 
     # Warnings for AI results (non-blocking)
-    if patient.prediction_pre == Patient.PredictionStatus.TODO:
+    if patient.current_prediction('PRE_OP') == Patient.PredictionStatus.TODO:
         warnings.append('aiPreMissing')
-    if patient.prediction_post == Patient.PredictionStatus.TODO:
+    if patient.current_prediction('POST_OP') == Patient.PredictionStatus.TODO:
         warnings.append('aiPostMissing')
 
     return {
@@ -744,6 +750,14 @@ def delete_patient_with_files(patient: Patient, reason: str = 'admin') -> None:
     patient.gradcam_prediction_post = ''
     patient.gradcam_percentage_post = None
     patient.ai_reasoning_post = ''
+    patient.sessions.update(
+        prediction=Patient.PredictionStatus.TODO,
+        ai_percentage_rp=None,
+        gradcam_prediction='',
+        gradcam_percentage=None,
+        ai_reasoning='',
+        ai_analyzed_at=None,
+    )
 
     # Mark as soft-deleted
     patient.deleted_at = timezone.now()

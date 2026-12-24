@@ -10,7 +10,7 @@ Provides different serializer variants depending on the consumer:
 from rest_framework import serializers
 
 from .models import AudioFile, Exercise, ExerciseSkip, Patient, PatientFeedback, RecordingSession
-from .services import generate_next_patient_id, get_active_session
+from .services import generate_next_patient_id, get_active_session, trigger_inference
 
 # =============================================================================
 # Exercise Serializers
@@ -44,7 +44,19 @@ class RecordingSessionSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = RecordingSession
-        fields = ['id', 'phase', 'session_number', 'created_at', 'visit_date']
+        fields = [
+            'id',
+            'phase',
+            'session_number',
+            'created_at',
+            'visit_date',
+            'prediction',
+            'ai_percentage_rp',
+            'gradcam_prediction',
+            'gradcam_percentage',
+            'ai_reasoning',
+            'ai_analyzed_at',
+        ]
         read_only_fields = fields
 
 
@@ -153,7 +165,20 @@ class ExerciseSkipCreateSerializer(serializers.ModelSerializer):
 # =============================================================================
 
 
-class PatientListSerializer(serializers.ModelSerializer):
+class CurrentPredictionsMixin(serializers.Serializer):
+    """Latest valid prediction per phase, for the admin dashboards."""
+
+    current_prediction_pre = serializers.SerializerMethodField()
+    current_prediction_post = serializers.SerializerMethodField()
+
+    def get_current_prediction_pre(self, obj):
+        return obj.current_prediction('PRE_OP')
+
+    def get_current_prediction_post(self, obj):
+        return obj.current_prediction('POST_OP')
+
+
+class PatientListSerializer(CurrentPredictionsMixin, serializers.ModelSerializer):
     """
     Compact serializer for patient list view (admin dashboard).
     Includes audio file counts instead of full audio data.
@@ -174,6 +199,8 @@ class PatientListSerializer(serializers.ModelSerializer):
             'status',
             'prediction_pre',
             'prediction_post',
+            'current_prediction_pre',
+            'current_prediction_post',
             'audio_count_pre',
             'audio_count_post',
             'current_post_op_session_number',
@@ -199,7 +226,7 @@ class PatientListSerializer(serializers.ModelSerializer):
         return session.session_number if session else None
 
 
-class PatientDetailSerializer(serializers.ModelSerializer):
+class PatientDetailSerializer(CurrentPredictionsMixin, serializers.ModelSerializer):
     """
     Full patient detail serializer (admin view).
     Includes nested audio file data and computed fields.
@@ -233,6 +260,8 @@ class PatientDetailSerializer(serializers.ModelSerializer):
             'gradcam_prediction_post',
             'gradcam_percentage_post',
             'ai_reasoning_post',
+            'current_prediction_pre',
+            'current_prediction_post',
             # Metadata
             'deleted_at',
             'expires_at',
@@ -493,13 +522,8 @@ class PatientUpdateSerializer(serializers.ModelSerializer):
 
             # Trigger inference if appropriate
             if new_status in (Patient.Status.PRE_OP_DONE, Patient.Status.POST_OP_DONE):
-                try:
-                    from .tasks import run_inference_task
-
-                    phase = 'PRE_OP' if new_status == Patient.Status.PRE_OP_DONE else 'POST_OP'
-                    run_inference_task.delay(str(instance.id), phase)
-                except Exception as e:
-                    logger.error(f'Failed to trigger inference for patient {instance.id}: {e}')
+                phase = 'PRE_OP' if new_status == Patient.Status.PRE_OP_DONE else 'POST_OP'
+                trigger_inference(instance, phase)
 
         return instance
 
