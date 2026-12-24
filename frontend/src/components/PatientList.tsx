@@ -48,6 +48,9 @@ const FOOTER_TEXT = { fontSize: '0.8125rem', lineHeight: 1.25 } as const;
 
 const PAGE_SIZE_OPTIONS = [5, 10, 25];
 
+// Phones keep ID, status and actions, so the table needs no sideways scrolling.
+const WIDE_ONLY = 'max-sm:hidden';
+
 // The center column shows the code and falls back to the name; sort by what is shown.
 function sortValue(patient: Patient, key: SortKey): unknown {
   return key === 'center_code' ? (patient.center_code ?? patient.center_name) : patient[key];
@@ -283,6 +286,8 @@ export default function PatientList({
         {/* Table */}
         <Table.ScrollContainer minWidth={0} type="native" className="[&_tbody_tr:last-child]:border-b-0">
           <Table
+            // `!`: Mantine's unlayered cell padding beats Tailwind's layered utilities.
+            className="max-sm:[&_:is(th,td)]:px-2!"
             verticalSpacing={6}
             horizontalSpacing="sm"
             striped={false}
@@ -308,13 +313,13 @@ export default function PatientList({
                 {!canExport && <Table.Th style={{ width: 40 }} />}
                 <SortHeader label="Patienten-ID" field="patient_id" orderBy={orderBy} order={order} onSort={handleSort} />
                 {showCenter && (
-                  <SortHeader label="Zentrum" field="center_code" orderBy={orderBy} order={order} onSort={handleSort} />
+                  <SortHeader className={WIDE_ONLY} label="Zentrum" field="center_code" orderBy={orderBy} order={order} onSort={handleSort} />
                 )}
-                  <SortHeader label="Erstellt am" field="created_at" orderBy={orderBy} order={order} onSort={handleSort} />
+                  <SortHeader className={WIDE_ONLY} label="Erstellt am" field="created_at" orderBy={orderBy} order={order} onSort={handleSort} />
                   <SortHeader label="Status" field="status" orderBy={orderBy} order={order} onSort={handleSort} />
-                  <SortHeader label="Aufnahmedatum" field="pre_op_date" orderBy={orderBy} order={order} onSort={handleSort} />
-                  <SortHeader label="Letzte Aktivität" field="last_activity" orderBy={orderBy} order={order} onSort={handleSort} />
-                <Table.Th style={{ width: 120 }} />
+                  <SortHeader className={WIDE_ONLY} label="Aufnahmedatum" field="pre_op_date" orderBy={orderBy} order={order} onSort={handleSort} />
+                  <SortHeader className={WIDE_ONLY} label="Letzte Aktivität" field="last_activity" orderBy={orderBy} order={order} onSort={handleSort} />
+                <Table.Th className="w-[120px] max-sm:w-12" />
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
@@ -351,18 +356,18 @@ export default function PatientList({
                       </span>
                     </Table.Td>
                     {showCenter && (
-                      <Table.Td style={{ whiteSpace: 'nowrap' }}>
+                      <Table.Td className={WIDE_ONLY} style={{ whiteSpace: 'nowrap' }}>
                         <Tooltip label={p.center_name} disabled={!p.center_name}>
                           <span>{p.center_code ?? p.center_name ?? '–'}</span>
                         </Tooltip>
                       </Table.Td>
                     )}
-                    <Table.Td className="tabular-nums" style={{ whiteSpace: 'nowrap' }}>{formatDate(p.created_at)}</Table.Td>
+                    <Table.Td className={`${WIDE_ONLY} tabular-nums`} style={{ whiteSpace: 'nowrap' }}>{formatDate(p.created_at)}</Table.Td>
                     <Table.Td>
                       <PatientStatusCell patient={p} />
                     </Table.Td>
                     <Table.Td
-                      className="tabular-nums"
+                      className={`${WIDE_ONLY} tabular-nums`}
                       style={{
                         whiteSpace: 'nowrap',
                         color: p.pre_op_date ? undefined : 'var(--mantine-color-dimmed)',
@@ -370,10 +375,10 @@ export default function PatientList({
                     >
                       {p.pre_op_date ? formatDateTime(p.pre_op_date) : NO_RECORDING_DATE}
                     </Table.Td>
-                    <Table.Td className="tabular-nums" style={{ whiteSpace: 'nowrap' }}>
+                    <Table.Td className={`${WIDE_ONLY} tabular-nums`} style={{ whiteSpace: 'nowrap' }}>
                       {formatDateTime(p.last_activity)}
                     </Table.Td>
-                    <Table.Td style={{ width: 120 }} onClick={(e) => e.stopPropagation()}>
+                    <Table.Td className="w-[120px] max-sm:w-12" onClick={(e) => e.stopPropagation()}>
                       <div className="flex items-center justify-end gap-0.5">
                         <Menu position="bottom-end" withinPortal onOpen={() => setMenuOpenId(p.id)} onClose={() => setMenuOpenId(null)}>
                           <Menu.Target>
@@ -589,16 +594,19 @@ function SortHeader({
   orderBy,
   order,
   onSort,
+  className,
 }: {
   label: string;
   field: SortKey;
   orderBy: SortKey;
   order: Order;
   onSort: (k: SortKey) => void;
+  className?: string;
 }) {
   const active = orderBy === field;
   return (
     <Table.Th
+      className={className}
       style={{ whiteSpace: 'nowrap', textAlign: 'left' }}
       aria-sort={active ? (order === 'asc' ? 'ascending' : 'descending') : undefined}
     >

@@ -103,7 +103,7 @@ export default function Card({
         aria-label={`${card.patientId} aus der Zeitleiste entfernen`}
         title="Aus der Zeitleiste entfernen"
         onClick={() => hiding.hide(card)}
-        className="relative z-10 -mr-1 flex size-6 shrink-0 cursor-pointer items-center justify-center self-start rounded border-0 bg-transparent p-0 text-[var(--app-text-secondary)] hover:bg-[var(--app-surface)] hover:text-[var(--app-text)]"
+        className="relative z-10 -mr-1 flex size-6 pointer-coarse:size-8 shrink-0 cursor-pointer items-center justify-center self-start rounded border-0 bg-transparent p-0 text-[var(--app-text-secondary)] hover:bg-[var(--app-surface)] hover:text-[var(--app-text)]"
       >
         <X size={14} aria-hidden />
       </button>
