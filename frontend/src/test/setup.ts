@@ -26,3 +26,6 @@ class ResizeObserverStub {
   disconnect() {}
 }
 window.ResizeObserver = window.ResizeObserver || (ResizeObserverStub as typeof ResizeObserver);
+
+// Mantine's combobox scrolls the selected option into view.
+window.HTMLElement.prototype.scrollIntoView ??= () => {};

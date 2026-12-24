@@ -423,6 +423,14 @@ class RecordingSession(models.Model):
         PRE_OP = 'PRE_OP', 'Prä-OP'
         POST_OP = 'POST_OP', 'Post-OP'
 
+    class VisitType(models.TextChoices):
+        PRE_OP = 'PRE_OP', 'Prä-OP'
+        POD_1 = 'POD_1', 'POD 1'
+        POD_2 = 'POD_2', 'POD 2'
+        POD_7 = 'POD_7', 'POD 7'
+        FURTHER = 'FURTHER', 'Weitere Aufnahme'
+        LEGACY = 'LEGACY', 'Altbestand'
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     patient = models.ForeignKey(
         Patient, on_delete=models.CASCADE, related_name='sessions', verbose_name='Patient'
@@ -442,6 +450,20 @@ class RecordingSession(models.Model):
             'Sitzung 1 verwendet weiterhin Patient.pre_op_date/post_op_date).'
         ),
     )
+
+    # --- Schedule; dates are calendar days in Europe/Berlin ---
+    visit_type = models.CharField(
+        max_length=10,
+        choices=VisitType.choices,
+        default=VisitType.LEGACY,
+        verbose_name='Besuchsart',
+    )
+    planned_date = models.DateField(null=True, blank=True, verbose_name='Geplant am')
+    window_start = models.DateField(null=True, blank=True, verbose_name='Zeitfenster von')
+    window_end = models.DateField(null=True, blank=True, verbose_name='Zeitfenster bis')
+    started_at = models.DateTimeField(null=True, blank=True, verbose_name='Begonnen am')
+    completed_at = models.DateTimeField(null=True, blank=True, verbose_name='Abgeschlossen am')
+    skipped_at = models.DateTimeField(null=True, blank=True, verbose_name='Übersprungen am')
 
     # --- AI results for the recordings of this visit only ---
     prediction = models.CharField(
@@ -470,6 +492,13 @@ class RecordingSession(models.Model):
     class Meta:
         ordering = ['created_at']
         unique_together = [('patient', 'phase', 'session_number')]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['patient', 'visit_type'],
+                condition=models.Q(visit_type__in=['POD_1', 'POD_2', 'POD_7']),
+                name='unique_pod_visit_per_patient',
+            ),
+        ]
         verbose_name = 'Aufnahmesitzung'
         verbose_name_plural = 'Aufnahmesitzungen'
 

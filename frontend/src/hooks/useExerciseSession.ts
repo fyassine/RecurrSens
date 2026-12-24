@@ -1,5 +1,12 @@
 import { useState, useEffect, useRef } from 'react';
-import { uploadAudio, advancePublicPatient, getExercises, skipExercise } from '../api/client';
+import {
+  uploadAudio,
+  advancePublicPatient,
+  getApiError,
+  getExercises,
+  isConflict,
+  skipExercise,
+} from '../api/client';
 import {
   validateRecording,
   type RecordingAttempts,
@@ -7,7 +14,7 @@ import {
   type RejectReason,
 } from '../utils/audioCapture';
 import type { RecordingDeviceInfo } from '../utils/deviceInfo';
-import type { Exercise } from '../types';
+import type { Exercise, PatientPublic } from '../types';
 
 export function getMinDuration(exerciseId: string): number {
   if (exerciseId === 'happy_birthday') return 6;
@@ -18,8 +25,12 @@ export function getMinDuration(exerciseId: string): number {
 export function useExerciseSession(
   token: string,
   phase: 'PRE_OP' | 'POST_OP',
-  onComplete: () => void,
+  onComplete: (patient: PatientPublic) => void,
   completedExerciseIds: string[] = [],
+  /** The server refused with 409: what this page shows is outdated. */
+  onConflict: (message?: string) => void = () => {},
+  /** Sent along so that the server refuses recordings meant for another visit. */
+  visitId?: string,
 ) {
   const [exercises, setExercises] = useState<Exercise[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -37,6 +48,8 @@ export function useExerciseSession(
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [completedIds, setCompletedIds] = useState<string[]>(completedExerciseIds);
   const [qualityFailCount, setQualityFailCount] = useState(0);
+  const [isFinishing, setIsFinishing] = useState(false);
+  const [finishError, setFinishError] = useState<string | null>(null);
 
   useEffect(() => {
     getExercises().then((data) => {
@@ -111,12 +124,24 @@ export function useExerciseSession(
     return -1;
   };
 
+  const finish = async () => {
+    setIsFinishing(true);
+    setFinishError(null);
+    try {
+      onComplete(await advancePublicPatient(token));
+    } catch (err) {
+      if (isConflict(err)) onConflict(getApiError(err));
+      else setFinishError('Die Aufnahme konnte nicht abgeschlossen werden. Bitte versuchen Sie es erneut.');
+    } finally {
+      setIsFinishing(false);
+    }
+  };
+
   const moveToNextIncomplete = async (completedSet: Set<string>) => {
     const nextIndex = getNextIncompleteIndex(currentIndex + 1, completedSet);
 
     if (nextIndex === -1) {
-      await advancePublicPatient(token);
-      onComplete();
+      await finish();
       return;
     }
 
@@ -142,14 +167,15 @@ export function useExerciseSession(
         // Measured levels, kept with the recording to tune the limits later.
         ...(currentQuality ? { quality: currentQuality } : {}),
       };
-      await uploadAudio(token, currentBlob, exerciseId, undefined, deviceInfo, attemptsRef.current);
+      await uploadAudio(token, currentBlob, exerciseId, visitId, deviceInfo, attemptsRef.current);
 
       const nextCompleted = new Set(completedIds);
       nextCompleted.add(exerciseId);
       setCompletedIds(Array.from(nextCompleted));
       await moveToNextIncomplete(nextCompleted);
-    } catch {
-      setUploadError('Fehler beim Hochladen. Bitte versuchen Sie es erneut.');
+    } catch (err) {
+      if (isConflict(err)) onConflict(getApiError(err));
+      else setUploadError('Fehler beim Hochladen. Bitte versuchen Sie es erneut.');
     } finally {
       setIsUploading(false);
     }
@@ -166,11 +192,16 @@ export function useExerciseSession(
     try {
       await skipExercise(token, {
         phase,
+        session_id: visitId,
         exercise_id: exerciseId,
         recording_attempts: attemptsRef.current,
       });
-    } catch {
-      setSkipError('Überspringen fehlgeschlagen. Bitte prüfen Sie Ihre Verbindung.');
+    } catch (err) {
+      // The server only completes the visit once it knows about every skip.
+      if (isConflict(err)) onConflict(getApiError(err));
+      else setSkipError('Überspringen fehlgeschlagen. Bitte prüfen Sie Ihre Verbindung.');
+      setIsSkipping(false);
+      return;
     }
 
     const nextCompleted = new Set(completedIds);
@@ -194,6 +225,11 @@ export function useExerciseSession(
     uploadError,
     qualityFailCount,
     completedCount: completedIds.length,
+    // Also after a reload, or when completing failed after the last upload.
+    allDone: exercises.length > 0 && exercises.every((ex) => completedIds.includes(ex.exercise_id)),
+    finish,
+    finishError,
+    isFinishing,
     handleRecordingComplete,
     handleRecordingError,
     handleRecordingReset,

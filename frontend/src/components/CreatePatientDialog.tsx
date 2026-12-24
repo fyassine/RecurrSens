@@ -5,7 +5,8 @@ import { Plus, CheckCircle2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { createPatient, getCenters } from '../api/client';
 import { useAppData } from '../context/AppDataContext';
-import type { Center } from '../types';
+import type { Center, StartVisitType } from '../types';
+import { VISIT_TYPE_LABEL } from '../lib/visits';
 import PatientAccessOptions from './PatientAccessOptions';
 
 type ApiErrorData = {
@@ -25,6 +26,7 @@ export default function CreatePatientDialog({
   const [step, setStep] = useState<1 | 2>(1);
   const [patientId, setPatientId] = useState('');
   const [startPostOp, setStartPostOp] = useState(false);
+  const [startVisit, setStartVisit] = useState<StartVisitType>('POD_1');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [created, setCreated] = useState<{ id: string; patient_id: string } | null>(null);
@@ -68,6 +70,7 @@ export default function CreatePatientDialog({
       setStep(1);
       setPatientId('');
       setStartPostOp(false);
+      setStartVisit('POD_1');
       setError('');
       setCreated(null);
       setCenterId(null);
@@ -89,7 +92,12 @@ export default function CreatePatientDialog({
     }
     setLoading(true);
     try {
-      const patient = await createPatient(manualId, startPostOp, centerId ?? undefined);
+      const patient = await createPatient(
+        manualId,
+        startPostOp,
+        centerId ?? undefined,
+        startPostOp ? startVisit : undefined,
+      );
       setCreated({ id: patient.id, patient_id: patient.patient_id });
       setStep(2);
       onCreated();
@@ -170,6 +178,18 @@ export default function CreatePatientDialog({
                   checked={startPostOp}
                   onChange={(e) => setStartPostOp(e.currentTarget.checked)}
                 />
+                {startPostOp && (
+                  <Select
+                    label="Termin"
+                    allowDeselect={false}
+                    data={(['POD_1', 'POD_2', 'POD_7'] as const).map((t) => ({
+                      value: t,
+                      label: VISIT_TYPE_LABEL[t],
+                    }))}
+                    value={startVisit}
+                    onChange={(v) => setStartVisit(v as StartVisitType)}
+                  />
+                )}
                 <Group justify="flex-end">
                   <Button variant="default" onClick={handleClose}>Abbrechen</Button>
                   <Button type="submit" loading={loading}>Weiter</Button>

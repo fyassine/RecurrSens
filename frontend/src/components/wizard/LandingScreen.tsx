@@ -10,7 +10,8 @@ import {
   Title,
 } from '@mantine/core';
 import { CheckCircle2, Mic, MicOff } from 'lucide-react';
-import { advancePublicPatient } from '../../api/client';
+import { advancePublicPatient, getApiError, isConflict } from '../../api/client';
+import type { PatientPublic } from '../../types';
 import { getMicStream } from '../../utils/audioCapture';
 
 type PermState = 'granted' | 'prompt' | 'denied' | 'unknown';
@@ -85,9 +86,11 @@ function MicDeniedInstructions() {
 export default function LandingScreen({
   token,
   onStart,
+  onConflict,
 }: {
   token: string;
-  onStart: (micStream: MediaStream) => void;
+  onStart: (micStream: MediaStream, patient: PatientPublic) => void;
+  onConflict: (message?: string) => void;
 }) {
   const [loading, setLoading] = useState(false);
   const [micError, setMicError] = useState('');
@@ -119,8 +122,16 @@ export default function LandingScreen({
 
     try {
       const micStream = await getMicStream();
-      await advancePublicPatient(token);
-      onStart(micStream);
+      let patient: PatientPublic;
+      try {
+        patient = await advancePublicPatient(token);
+      } catch (err) {
+        micStream.getTracks().forEach((t) => t.stop());
+        if (!isConflict(err)) throw err;
+        onConflict(getApiError(err));
+        return;
+      }
+      onStart(micStream, patient);
     } catch (err: unknown) {
       const errName =
         err instanceof Error

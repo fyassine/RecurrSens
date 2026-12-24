@@ -20,6 +20,7 @@ import {
   Pencil,
   Upload,
   ArrowLeftRight,
+  CalendarPlus,
   X,
 } from 'lucide-react';
 import { DateInput } from '@mantine/dates';
@@ -28,17 +29,20 @@ import {
   getPatient,
   updatePatient,
   updateSessionVisitDate,
-  advancePatient,
+  completeSession,
   uploadAudioAsStaff,
   getApiError,
   getExercises,
-  advancePublicPatient,
   reassignAudioFile,
   createSession,
   AUDIO_ACCEPT_ATTR,
   isAllowedAudioFile,
 } from '../api/client';
-import { StatusBadge, PostOpSessionBadge } from '../components/Badges';
+import { StatusBadge, VisitBadge } from '../components/Badges';
+import VisitBar from '../components/VisitBar';
+import { ScheduleVisitDialog } from '../components/VisitDialogs';
+import { todayInBerlin } from '../lib/days';
+import { isOpenState, isPreOpDone } from '../lib/visits';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { AudioPlayer } from '../components/AudioPlayer';
 import AudioDeviceInfoBadge from '../components/AudioDeviceInfoBadge';
@@ -76,7 +80,7 @@ export default function PatientDetailsPage() {
     fetchPatient();
   }, [fetchPatient]);
 
-  const postOpSections = useMemo(() => (patient ? buildPostOpSections(patient) : []), [patient]);
+  const sections = useMemo(() => (patient ? buildSections(patient) : []), [patient]);
 
   if (roleStatus === 'loaded' && !userRole) {
     return (
@@ -102,8 +106,6 @@ export default function PatientDetailsPage() {
     );
   }
 
-  const preOpSession = patient.sessions.find((s) => s.phase === 'PRE_OP' && s.session_number === 1);
-
   return (
     <div className="mx-auto max-w-[1600px]">
       <PatientHeader patient={patient} onUpdated={fetchPatient} onBack={() => navigate('/')} />
@@ -112,48 +114,20 @@ export default function PatientDetailsPage() {
         <div className="min-w-0">
           <LegacyAiResults patient={patient} />
           <RecordingTabs
-            tabs={[
-              {
-                key: 'pre',
-                label: 'Prä-OP',
-                count: patient.audio_files_pre.length,
-                content: (
-                  <AudioSection
-                    title="Prä-OP Aufnahmen"
-                    audioFiles={patient.audio_files_pre}
-                    sessions={patient.sessions}
-                    phase="PRE_OP"
-                    date={patient.pre_op_date}
-                    sessionId={preOpSession?.id}
-                    isActiveSession
-                    patientId={patient.id}
-                    patientStatus={patient.status}
-                    onUploaded={fetchPatient}
-                    onSaveDate={(iso) => updatePatient(patient.id, { pre_op_date: iso })}
-                  />
-                ),
-              },
-              ...postOpSections.map((sec) => ({
-                key: sec.key,
-                label: sec.title.replace(/ Aufnahmen$/, ''),
-                count: sec.audioFiles.length,
-                content: (
-                  <AudioSection
-                    title={sec.title}
-                    audioFiles={sec.audioFiles}
-                    sessions={patient.sessions}
-                    phase="POST_OP"
-                    date={sec.date}
-                    sessionId={sec.sessionId}
-                    isActiveSession={sec.isActiveSession}
-                    patientId={patient.id}
-                    patientStatus={patient.status}
-                    onUploaded={fetchPatient}
-                    onSaveDate={sec.onSaveDate}
-                  />
-                ),
-              })),
-            ]}
+            tabs={sections.map((sec) => ({
+              key: sec.key,
+              label: sec.label,
+              count: sec.audioFiles.length,
+              content: (
+                <AudioSection
+                  section={sec}
+                  sessions={patient.sessions}
+                  patientId={patient.id}
+                  patientStatus={patient.status}
+                  onUploaded={fetchPatient}
+                />
+              ),
+            }))}
           />
         </div>
         <PatientHistorySidebar patientId={patient.id} refreshTrigger={patient.last_activity} />
@@ -179,12 +153,11 @@ function PatientHeader({
   const [downloading, setDownloading] = useState(false);
   const [pid, setPid] = useState(patient.patient_id);
   const [createdAt, setCreatedAt] = useState(patient.created_at.slice(0, 10));
-  const [status, setStatus] = useState<PatientStatus>(patient.status);
+  const [scheduling, setScheduling] = useState(false);
 
   useEffect(() => {
     setPid(patient.patient_id);
     setCreatedAt(patient.created_at.slice(0, 10));
-    setStatus(patient.status);
   }, [patient]);
 
   const handleDownload = async () => {
@@ -200,7 +173,6 @@ function PatientHeader({
     setEditing(false);
     setPid(patient.patient_id);
     setCreatedAt(patient.created_at.slice(0, 10));
-    setStatus(patient.status);
   };
 
   const handleSave = async () => {
@@ -208,7 +180,6 @@ function PatientHeader({
     try {
       await updatePatient(patient.id, {
         patient_id: pid,
-        status: status,
         created_at: createdAt,
       });
       setEditing(false);
@@ -244,34 +215,23 @@ function PatientHeader({
             ) : (
               <h1 className="id-text m-0 text-[22px] font-semibold leading-tight">{patient.patient_id}</h1>
             )}
-            {editing ? (
-              <Select
-                value={status}
-                onChange={(val) => setStatus(val as PatientStatus)}
-                aria-label="Status"
-                data={[
-                  { value: 'NEW', label: 'Neu (Prä-OP unvollständig)' },
-                  { value: 'CONSENT_GIVEN', label: 'Einwilligung erteilt (Prä-OP unvollständig)' },
-                  { value: 'PRE_OP_DONE', label: 'Prä-OP abgeschlossen (Prä-OP vollständig)' },
-                  { value: 'POST_OP_STARTED', label: 'Post-OP begonnen (Post-OP unvollständig)' },
-                  { value: 'POST_OP_DONE', label: 'Post-OP abgeschlossen (Post-OP vollständig)' },
-                ]}
-                size="sm"
-                w={320}
-                allowDeselect={false}
-              />
-            ) : (patient.status === 'POST_OP_STARTED' || patient.status === 'POST_OP_DONE') &&
-              patient.current_post_op_session_number != null ? (
-              <PostOpSessionBadge
-                sessionNumber={patient.current_post_op_session_number}
-                complete={patient.status === 'POST_OP_DONE'}
+            {patient.current_visit ? (
+              <VisitBadge
+                state={patient.current_visit.state}
+                label={patient.current_visit.label}
+                plannedDate={patient.current_visit.planned_date}
               />
             ) : (
-              <StatusBadge status={patient.status as PatientStatus} />
+              <StatusBadge status={patient.status} />
             )}
           </div>
         </div>
-        <div className="flex items-center gap-2 pt-1">
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {!editing && !patient.deleted_at && isPreOpDone(patient.status) && (
+            <Button size="xs" variant="default" leftSection={<CalendarPlus size={14} />} onClick={() => setScheduling(true)}>
+              Termin planen
+            </Button>
+          )}
           {editing ? (
             <>
               <Button size="xs" variant="default" onClick={resetEdit}>Abbrechen</Button>
@@ -298,6 +258,15 @@ function PatientHeader({
         <div className="border-t border-[var(--app-danger)] bg-[var(--app-header-bg)] px-4 py-1.5 text-[13px] font-medium text-[var(--app-danger)]">
           Gelöscht am {formatDateTime(patient.deleted_at)}
         </div>
+      )}
+
+      {scheduling && (
+        <ScheduleVisitDialog
+          patientId={patient.id}
+          sessions={patient.sessions}
+          onClose={() => setScheduling(false)}
+          onDone={onUpdated}
+        />
       )}
 
       <dl className={`m-0 grid grid-cols-2 gap-x-6 gap-y-2 border-t border-[var(--app-border)] bg-[var(--app-header-bg)] px-4 py-2 ${showCenter ? 'md:grid-cols-4' : 'md:grid-cols-3'}`}>
@@ -384,37 +353,26 @@ function RecordingTabs({ tabs }: { tabs: RecordingTab[] }) {
 }
 
 function AudioSection({
-  title,
-  audioFiles,
+  section,
   sessions,
-  phase,
-  date,
-  sessionId,
-  isActiveSession,
   patientId,
   patientStatus,
   onUploaded,
-  onSaveDate,
 }: {
-  title: string;
-  audioFiles: AudioFileType[];
+  section: AudioSectionData;
   sessions: RecordingSession[];
-  phase: 'PRE_OP' | 'POST_OP';
-  date: string | null;
-  sessionId?: string;
-  isActiveSession: boolean;
   patientId: string;
-  patientStatus: string;
+  patientStatus: PatientStatus;
   onUploaded: () => void;
-  onSaveDate: (isoDate: string) => Promise<unknown>;
 }) {
+  const { label, phase, audioFiles, date, session, onSaveDate } = section;
+  const title = `${label} Aufnahmen`;
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkOpen, setBulkOpen] = useState(false);
   const [editingDate, setEditingDate] = useState(false);
   const [dateValue, setDateValue] = useState(toDatetimeLocal(date));
   const [savingDate, setSavingDate] = useState(false);
 
-  const session = sessions.find((s) => s.id === sessionId);
   const allSelected = audioFiles.length > 0 && selectedIds.size === audioFiles.length;
   const toggleAll = () => setSelectedIds(allSelected ? new Set() : new Set(audioFiles.map((f) => f.id)));
 
@@ -513,27 +471,37 @@ function AudioSection({
               )}
             </>
           )}
-          <ManualUpload
-            patientId={patientId}
-            phase={phase}
-            patientStatus={patientStatus}
-            sessionId={sessionId}
-            isActiveSession={isActiveSession}
-            onDone={onUploaded}
-            buttonLabel={audioFiles.length > 0 ? 'Hochladen' : 'Dateien hochladen'}
-            existingFiles={audioFiles}
-          />
+          {section.canUpload && (
+            <ManualUpload
+              patientId={patientId}
+              phase={phase}
+              label={label}
+              sessionId={session?.id}
+              onDone={onUploaded}
+              buttonLabel={audioFiles.length > 0 ? 'Hochladen' : 'Dateien hochladen'}
+              existingFiles={audioFiles}
+            />
+          )}
         </div>
       </div>
 
       {session && (
-        // Post-OP 1 also lists session-less recordings, which were never part of its analysis.
+        <VisitBar
+          patientId={patientId}
+          session={session}
+          hasRecordings={audioFiles.some((f) => f.session === session.id)}
+          onChanged={onUploaded}
+        />
+      )}
+
+      {session && (
+        // The first legacy visit also lists session-less recordings, which were never part of its analysis.
         <AiResultPanel session={session} hasRecordings={audioFiles.some((f) => f.session === session.id)} />
       )}
 
       {audioFiles.length === 0 ? (
         <div className="px-3 py-3 text-[13px] text-[var(--app-text-secondary)]">
-          Keine Aufnahmen für {title.replace(/ Aufnahmen$/, '')} vorhanden.
+          Keine Aufnahmen für {label} vorhanden.
         </div>
       ) : (
         <div className="grid gap-px bg-[var(--app-border)] sm:grid-cols-2">
@@ -568,6 +536,7 @@ function AudioSection({
         fileIds={Array.from(selectedIds)}
         sessions={sessions}
         patientId={patientId}
+        patientStatus={patientStatus}
         defaultPhase={phase}
         onClose={() => setBulkOpen(false)}
         onDone={handleDone}
@@ -577,65 +546,75 @@ function AudioSection({
   );
 }
 
-function sessionLabel(s: RecordingSession): string {
-  if (s.phase === 'PRE_OP') return 'Prä-OP';
-  return `Post-OP ${s.session_number}`;
-}
-
 interface AudioSectionData {
   key: string;
-  title: string;
+  label: string;
+  phase: 'PRE_OP' | 'POST_OP';
   audioFiles: AudioFileType[];
   date: string | null;
-  sessionId?: string;
+  session?: RecordingSession;
   onSaveDate: (isoDate: string) => Promise<unknown>;
-  isActiveSession: boolean;
+  canUpload: boolean;
 }
 
-// Each POST_OP RecordingSession gets its own card ("Post-OP N Aufnahmen",
-// numbered the same way as the post_op_N export folders). Patients who
-// haven't had a real session_number=1 RecordingSession created yet (should
-// no longer happen now that advance_patient_step auto-creates it, but kept
-// as a fallback) get a single virtual section holding their session-less
-// recordings, so they still render instead of disappearing.
-function buildPostOpSections(patient: PatientDetail): AudioSectionData[] {
-  const postOpSessions = patient.sessions
-    .filter((s) => s.phase === 'POST_OP')
-    .sort((a, b) => a.session_number - b.session_number);
-  const sessionOne = postOpSessions.find((s) => s.session_number === 1);
+// One section per visit. Recordings without a session predate visits: they belong
+// to the first pre-op visit and to the first legacy post-op visit (or, if there is
+// none, to a section of their own).
+function buildSections(patient: PatientDetail): AudioSectionData[] {
+  const ofPhase = (phase: 'PRE_OP' | 'POST_OP') =>
+    patient.sessions
+      .filter((s) => s.phase === phase)
+      .sort((a, b) => a.session_number - b.session_number);
+  const preOp = ofPhase('PRE_OP');
+  const postOp = ofPhase('POST_OP');
+  const firstLegacy = postOp.find((s) => s.visit_type === 'LEGACY');
+  const loosePost = patient.audio_files_post.filter((f) => f.session === null);
+  const savePreDate = (iso: string) => updatePatient(patient.id, { pre_op_date: iso });
+  const savePostDate = (iso: string) => updatePatient(patient.id, { post_op_date: iso });
+  const saveVisitDate = (id: string) => (iso: string) => updateSessionVisitDate(patient.id, id, iso);
+  const visitDate = (s: RecordingSession) => s.visit_date ?? s.completed_at;
 
-  const sections: AudioSectionData[] = [];
+  const sections: AudioSectionData[] = (preOp.length > 0 ? preOp : [undefined]).map((session, i) => ({
+    // The first keeps its key when its row is created mid-upload, so the open dialog survives.
+    key: i === 0 ? 'pre' : session!.id,
+    label: session?.label ?? 'Prä-OP',
+    phase: 'PRE_OP',
+    audioFiles: patient.audio_files_pre.filter(
+      (f) => f.session === (session?.id ?? null) || (i === 0 && f.session === null),
+    ),
+    date: i === 0 ? patient.pre_op_date : visitDate(session!),
+    session,
+    onSaveDate: i === 0 ? savePreDate : saveVisitDate(session!.id),
+    canUpload: true,
+  }));
 
-  if (!sessionOne) {
+  if (!firstLegacy && loosePost.length > 0) {
     sections.push({
-      key: 'post-op-1',
-      title: 'Post-OP 1 Aufnahmen',
-      audioFiles: patient.audio_files_post.filter((f) => f.session === null),
+      key: 'post-loose',
+      label: 'Post-OP',
+      phase: 'POST_OP',
+      audioFiles: loosePost,
       date: patient.post_op_date,
-      sessionId: undefined,
-      onSaveDate: (iso) => updatePatient(patient.id, { post_op_date: iso }),
-      isActiveSession: true,
+      onSaveDate: savePostDate,
+      // Without a visit the server would file a staff upload somewhere else.
+      canUpload: false,
     });
   }
 
-  for (const session of postOpSessions) {
-    const ownFiles = patient.audio_files_post.filter((f) => f.session === session.id);
-    // Session 1 also picks up any pre-existing recordings that predate the
-    // RecordingSession row (session === null).
-    const legacyFiles = session.session_number === 1
-      ? patient.audio_files_post.filter((f) => f.session === null)
-      : [];
+  for (const session of postOp) {
+    const first = session === firstLegacy;
     sections.push({
-      // Visit 1 keeps its key when its row is created mid-upload, so the open dialog survives.
-      key: session.session_number === 1 ? 'post-op-1' : session.id,
-      title: `Post-OP ${session.session_number} Aufnahmen`,
-      audioFiles: [...ownFiles, ...legacyFiles],
-      date: session.session_number === 1 ? patient.post_op_date : session.visit_date,
-      sessionId: session.id,
-      onSaveDate: session.session_number === 1
-        ? (iso) => updatePatient(patient.id, { post_op_date: iso })
-        : (iso) => updateSessionVisitDate(patient.id, session.id, iso),
-      isActiveSession: session.session_number === patient.current_post_op_session_number,
+      key: session.id,
+      label: session.label,
+      phase: 'POST_OP',
+      audioFiles: [
+        ...patient.audio_files_post.filter((f) => f.session === session.id),
+        ...(first ? loosePost : []),
+      ],
+      date: first ? patient.post_op_date : visitDate(session),
+      session,
+      onSaveDate: first ? savePostDate : saveVisitDate(session.id),
+      canUpload: true,
     });
   }
 
@@ -647,6 +626,7 @@ function BulkReassignDialog({
   fileIds,
   sessions,
   patientId,
+  patientStatus,
   defaultPhase,
   onClose,
   onDone,
@@ -656,6 +636,7 @@ function BulkReassignDialog({
   fileIds: string[];
   sessions: RecordingSession[];
   patientId: string;
+  patientStatus: PatientStatus;
   defaultPhase: 'PRE_OP' | 'POST_OP';
   onClose: () => void;
   onDone: () => void;
@@ -668,9 +649,12 @@ function BulkReassignDialog({
   const [selectedSession, setSelectedSession] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  /** The visit this dialog created: a retry reuses it, and it is completed once all files are in. */
+  const createdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (open) {
+      createdRef.current = null;
       setSelectedPhase(defaultPhase === 'PRE_OP' ? 'POST_OP' : 'PRE_OP');
       setSelectedSession('');
       setError('');
@@ -679,21 +663,17 @@ function BulkReassignDialog({
 
   const filteredSessions = sessions.filter((s) => s.phase === selectedPhase);
 
-  const nextPostOpSessionNumber = useMemo(() => {
-    const nums = sessions.filter((s) => s.phase === 'POST_OP').map((s) => s.session_number);
-    return (nums.length > 0 ? Math.max(...nums) : 0) + 1;
-  }, [sessions]);
-
-  const isNewFollowup = selectedSession === 'NEW_FOLLOWUP';
+  const isNewVisit = selectedSession === 'NEW_VISIT';
+  const canCreate = selectedPhase === 'POST_OP' && isPreOpDone(patientStatus);
   const showSessionDropdown =
-    selectedPhase === 'POST_OP' && nextPostOpSessionNumber >= 2;
+    selectedPhase === 'POST_OP'
+      ? canCreate || filteredSessions.length > 0
+      : filteredSessions.length > 1;
 
   const sessionOptions = [
     { value: '', label: 'Keine Sitzung' },
-    ...filteredSessions.map((s) => ({ value: s.id, label: sessionLabel(s) })),
-    ...(selectedPhase === 'POST_OP' && nextPostOpSessionNumber >= 2
-      ? [{ value: 'NEW_FOLLOWUP', label: '+ Neue Post-OP Sitzung anlegen' }]
-      : []),
+    ...filteredSessions.map((s) => ({ value: s.id, label: s.label })),
+    ...(canCreate ? [{ value: 'NEW_VISIT', label: '+ Neue Post-OP Sitzung anlegen' }] : []),
   ];
 
   const handleSave = async () => {
@@ -702,8 +682,13 @@ function BulkReassignDialog({
     let done = 0;
     try {
       let targetSessionId: string | null = null;
-      if (isNewFollowup) {
-        const s = await createSession(patientId, 'POST_OP');
+      if (isNewVisit) {
+        const s = await createSession(patientId, {
+          visit_type: 'FURTHER',
+          planned_date: todayInBerlin(),
+        });
+        createdRef.current = s.id;
+        setSelectedSession(s.id);
         targetSessionId = s.id;
       } else if (!showSessionDropdown) {
         targetSessionId = filteredSessions[0]?.id ?? null;
@@ -718,10 +703,15 @@ function BulkReassignDialog({
         await reassignAudioFile(fileId, selectedPhase, targetSessionId);
         done += 1;
       }
+      if (targetSessionId && targetSessionId === createdRef.current) {
+        await completeSession(patientId, targetSessionId);
+      }
       onDone();
     } catch (err) {
       const message =
-        done > 0
+        done === fileIds.length
+          ? 'Die Aufnahmen wurden zugeordnet, der Besuch konnte aber nicht abgeschlossen werden.'
+          : done > 0
           ? `Zuordnung teilweise fehlgeschlagen (${done} von ${fileIds.length} übernommen). Bitte prüfen Sie die Zuordnung.`
           : 'Zuordnung konnte nicht gespeichert werden.';
       const serverText = getApiError(err);
@@ -765,9 +755,9 @@ function BulkReassignDialog({
               onChange={(v) => setSelectedSession(v ?? '')}
               data={sessionOptions}
             />
-            {isNewFollowup && (
+            {isNewVisit && (
               <Alert color="cyan">
-                Es wird automatisch <strong>Post-OP {nextPostOpSessionNumber}</strong> angelegt.
+                Es wird eine weitere Aufnahme für heute angelegt und nach dem Zuordnen abgeschlossen.
               </Alert>
             )}
           </>
@@ -796,27 +786,26 @@ function shortExerciseLabel(title: string): string {
 function ManualUpload({
   patientId,
   phase,
-  patientStatus,
+  label,
   onDone,
   buttonLabel = 'Hochladen',
   existingFiles = [],
   sessionId,
-  isActiveSession,
 }: {
   patientId: string;
   phase: 'PRE_OP' | 'POST_OP';
-  patientStatus: string;
+  label: string;
   onDone: () => void;
   buttonLabel?: string;
   existingFiles?: AudioFileType[];
   sessionId?: string;
-  isActiveSession: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [exercises, setExercises] = useState<Exercise[]>([]);
   const [files, setFiles] = useState<Record<string, File>>({});
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [pendingConflicts, setPendingConflicts] = useState<Exercise[]>([]);
   const confirmedRef = useRef(false);
@@ -833,8 +822,26 @@ function ManualUpload({
   const handleOpen = async () => {
     setOpen(true);
     setError('');
+    setNotice('');
     const ex = await getExercises();
     setExercises(ex);
+  };
+
+  // Skipped exercises are not part of the staff data; such visits are completed by button.
+  const completeIfAllRecorded = async () => {
+    const fresh = await getPatient(patientId);
+    const visit = fresh.sessions.find((s) =>
+      sessionId ? s.id === sessionId : s.phase === phase && isOpenState(s.state),
+    );
+    if (!visit || !isOpenState(visit.state)) return;
+    const recorded = new Set(
+      fresh.audio_files.filter((f) => f.session === visit.id).map((f) => f.exercise_id),
+    );
+    if (exercises.every((ex) => ex.is_active === false || recorded.has(ex.exercise_id))) {
+      await completeSession(patientId, visit.id);
+    } else {
+      setNotice('Der Besuch bleibt offen. Sie können ihn mit „Besuch abschließen“ abschließen.');
+    }
   };
 
   const handleUpload = async () => {
@@ -866,9 +873,6 @@ function ManualUpload({
     setUploading(true);
     let done = 0;
     try {
-      if (phase === 'POST_OP' && patientStatus === 'PRE_OP_DONE' && isActiveSession) {
-        await advancePatient(patientId);
-      }
       const adminDeviceInfo = getRecordingDeviceInfo(null);
       if (adminDeviceInfo.microphone) {
         adminDeviceInfo.microphone.label = 'Manuell hochgeladen (Admin)';
@@ -879,13 +883,7 @@ function ManualUpload({
         // Uploaded files leave the selection, so a retry only sends the rest.
         setFiles((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => id !== exercise_id)));
       }
-      const shouldAdvance = isActiveSession && (
-        (phase === 'PRE_OP' && patientStatus === 'CONSENT_GIVEN') ||
-        (phase === 'POST_OP' && patientStatus === 'POST_OP_STARTED')
-      );
-      if (shouldAdvance) {
-        await advancePublicPatient(patientId);
-      }
+      await completeIfAllRecorded();
       setFiles({});
       setOpen(false);
       onDone();
@@ -909,6 +907,9 @@ function ManualUpload({
       <Button size="compact-xs" variant="default" leftSection={<Upload size={12} />} onClick={handleOpen}>
         {buttonLabel}
       </Button>
+      {notice && (
+        <Text size="xs" c="dimmed" role="status" w="100%">{notice}</Text>
+      )}
       <ConfirmDialog
         open={confirmOpen}
         title="Aufnahmen ersetzen?"
@@ -932,7 +933,7 @@ function ManualUpload({
       <Modal
         opened={open}
         onClose={() => setOpen(false)}
-        title={`Hochladen (${phase === 'PRE_OP' ? 'Prä-OP' : 'Post-OP'})`}
+        title={`Hochladen (${label})`}
         size="xl"
         centered
       >

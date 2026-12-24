@@ -39,6 +39,7 @@ from django.db import transaction
 from django.db.models import F
 
 from patients.models import AudioFile, Patient, RecordingSession
+from patients.services import lock_patient
 
 
 class Command(BaseCommand):
@@ -81,6 +82,15 @@ class Command(BaseCommand):
                 .order_by('created_at')
             )
             if not files:
+                continue
+
+            # Renumbering would collide with planned visits, and their still empty
+            # sessions would look like strays.
+            if (
+                RecordingSession.objects.filter(patient=patient, phase='POST_OP')
+                .exclude(visit_type=RecordingSession.VisitType.LEGACY)
+                .exists()
+            ):
                 continue
 
             clusters = self._cluster(files, gap)
@@ -145,6 +155,7 @@ class Command(BaseCommand):
 
             if apply_changes:
                 with transaction.atomic():
+                    patient = lock_patient(patient.pk)
                     self._apply(patient, plan, existing_sessions, stray)
                 self.stdout.write(self.style.SUCCESS('  applied.'))
 
@@ -200,17 +211,21 @@ class Command(BaseCommand):
             session_number=F('session_number') + 10000
         )
 
-        for p in plan:
+        for index, p in enumerate(plan, start=1):
             target_id = p['target_session_id']
             if target_id:
                 session = existing_sessions[target_id]
                 session.session_number = p['number']
                 session.save(update_fields=['session_number'])
             else:
+                # A past visit is completed, unless it is the one still being recorded.
+                recorded_at = p['files'][-1].created_at
+                ongoing = index == len(plan) and patient.status == Patient.Status.POST_OP_STARTED
                 session = RecordingSession.objects.create(
                     patient=patient,
                     phase=RecordingSession.Phase.POST_OP,
                     session_number=p['number'],
+                    **({'started_at': recorded_at} if ongoing else {'completed_at': recorded_at}),
                 )
             file_ids = [f.id for f in p['files']]
             AudioFile.objects.filter(id__in=file_ids).update(session=session)

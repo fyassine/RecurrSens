@@ -1,26 +1,34 @@
 import { Card, Stack, Text, Title } from '@mantine/core';
-import { CheckCircle2 } from 'lucide-react';
+import { CalendarClock } from 'lucide-react';
+import type { PublicVisit } from '../../types';
+import { formatLongDay } from '../../lib/days';
+import ThankYou from './ThankYou';
 
-export default function WaitingScreen() {
+/** The next visit is not open yet. */
+export default function WaitingScreen({
+  visit,
+  justFinished,
+}: {
+  visit: PublicVisit;
+  justFinished: boolean;
+}) {
   return (
     <Card withBorder radius="md" maw={640} mx="auto" p="lg">
-      <Stack gap="md" align="center">
-        <div className="flex h-20 w-20 items-center justify-center rounded-full bg-green-100 dark:bg-green-950/40">
-          <CheckCircle2 size={48} className="text-green-600" />
-        </div>
-        <Title order={3}>Vielen Dank!</Title>
-        <Text c="dimmed" ta="center">Ihre Pre-OP Aufnahme wurde erfolgreich gespeichert.</Text>
+      <Stack gap="md">
+        {justFinished && <ThankYou />}
+        <Stack gap="md" align="center">
+          <CalendarClock size={48} className="text-[var(--app-primary)]" aria-hidden />
+          <Title order={3} ta="center">
+            Ihre nächste Aufnahme ({visit.label}) ist ab {formatLongDay(visit.window_start!)} möglich
+          </Title>
+          <Text ta="center">
+            Bitte öffnen Sie dann denselben Link oder scannen Sie denselben QR-Code.
+          </Text>
+          <Text size="sm" c="dimmed" ta="center">
+            Zurzeit müssen Sie nichts tun. Sie können dieses Fenster schließen.
+          </Text>
+        </Stack>
       </Stack>
-      <div className="mt-4 rounded-lg bg-blue-50 p-4 dark:bg-blue-950/30">
-        <Text size="sm">
-          Nach Ihrer Operation wird das Klinikpersonal die zweite Aufnahme für Sie
-          freischalten. Sie können dann denselben Link verwenden, um die Post-OP Aufnahme
-          durchzuführen.
-        </Text>
-      </div>
-      <Text size="sm" c="dimmed" ta="center" mt="md">
-        Sie können dieses Fenster nun schließen.
-      </Text>
     </Card>
   );
 }

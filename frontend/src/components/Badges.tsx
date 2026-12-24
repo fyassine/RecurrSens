@@ -1,5 +1,7 @@
 import type { CSSProperties } from 'react';
-import type { PatientStatus, PredictionStatus } from '../types';
+import type { PatientStatus, PredictionStatus, VisitState } from '../types';
+import { VISIT_STATE } from '../lib/visits';
+import { formatShortDay } from '../lib/days';
 
 type Tone = 'neutral' | 'success' | 'info' | 'danger';
 
@@ -22,10 +24,23 @@ function StatusLabel({ tone, children }: { tone: Tone; children: React.ReactNode
   );
 }
 
-export function PostOpSessionBadge({ sessionNumber, complete }: { sessionNumber: number; complete: boolean }) {
+/** "POD 2 · geplant 25.12."; without `label` just the state. */
+export function VisitBadge({
+  state,
+  label,
+  plannedDate,
+}: {
+  state: VisitState;
+  label?: string;
+  plannedDate?: string | null;
+}) {
+  const { text, tone } = VISIT_STATE[state];
+  const day = state === 'PLANNED' && plannedDate ? ` ${formatShortDay(plannedDate)}` : '';
   return (
-    <StatusLabel tone={complete ? 'success' : 'info'}>
-      Post-OP {sessionNumber} {complete ? 'vollständig' : 'unvollständig'}
+    <StatusLabel tone={tone}>
+      {label ? `${label} · ` : ''}
+      {text}
+      {day}
     </StatusLabel>
   );
 }

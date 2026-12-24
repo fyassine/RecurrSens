@@ -88,7 +88,7 @@ class DeviceInfoAPITest(TestCase):
 
     def setUp(self):
         self.client = APIClient()
-        self.patient = Patient.objects.create(patient_id='DEV-PAT-01')
+        self.patient = Patient.objects.create(patient_id='DEV-PAT-01', status='CONSENT_GIVEN')
         self.exercise = Exercise.objects.create(
             exercise_id='a_n',
             title='Vokal A normal',

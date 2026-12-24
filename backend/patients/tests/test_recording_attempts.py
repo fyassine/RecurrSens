@@ -74,7 +74,7 @@ class ParseRecordingAttemptsTest(TestCase):
 class RecordingAttemptsAPITest(TestCase):
     def setUp(self):
         Exercise.objects.create(exercise_id='a_n', title='Vokal A', description='Test', order=1)
-        self.patient = Patient.objects.create(patient_id='ATT-001', status='PRE_OP_STARTED')
+        self.patient = Patient.objects.create(patient_id='ATT-001', status='CONSENT_GIVEN')
         self.client = APIClient()
 
     def _upload(self, **extra):

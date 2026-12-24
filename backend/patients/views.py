@@ -31,6 +31,7 @@ Endpoint summary:
 
 import logging
 import re
+import uuid
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 
@@ -46,7 +47,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
-from . import services, signals
+from . import schedule, services, signals
 from .audio_validation import (
     ALLOWED_EXTENSIONS,
     extension_for_content_type,
@@ -88,6 +89,8 @@ from .serializers import (
     PatientUpdateSerializer,
     RecordingSessionSerializer,
     RecordingSessionVisitDateSerializer,
+    VisitCreateSerializer,
+    VisitDatesSerializer,
 )
 
 logger = logging.getLogger(__name__)
@@ -135,6 +138,62 @@ def _find_session(session_id, **filters):
 
 def _recording_conflict(message):
     return Response({'error': message}, status=status.HTTP_409_CONFLICT)
+
+
+def _refused(error: schedule.VisitError):
+    return Response(
+        {'error': str(error), 'code': error.code}, status=status.HTTP_409_CONFLICT
+    )
+
+
+def _session_not_found(code=status.HTTP_400_BAD_REQUEST):
+    return Response({'error': 'Sitzung nicht gefunden.'}, status=code)
+
+
+def _optional_uuid(value):
+    """None if not sent; raises ValueError if it is not a UUID."""
+    if value is None or value == '':
+        return None
+    return uuid.UUID(str(value))
+
+
+def _patient_link_visit(patient, session_id, phase=None):
+    """The visit the patient link records into; the request may not name another one."""
+    visit = schedule.recording_visit(patient)
+    if (session_id and session_id != visit.pk) or (phase and phase != visit.phase):
+        raise schedule.refusal('wrong_visit')
+    return visit
+
+
+def _upload_slot(request, patient):
+    """
+    (phase, session) an upload goes into, or an error response. Runs under the
+    patient lock. Staff may name any visit.
+    """
+    try:
+        session_id = _optional_uuid(request.data.get('session_id'))
+    except ValueError:
+        return _session_not_found()
+
+    if not request.user.is_authenticated:
+        try:
+            visit = _patient_link_visit(patient, session_id, request.data.get('phase'))
+        except schedule.VisitError as e:
+            return _refused(e)
+        return visit.phase, visit
+
+    if session_id:
+        session = _find_session(session_id, patient=patient)
+        return (session.phase, session) if session else _session_not_found()
+    visit = schedule.active_visit(patient)
+    if visit:
+        return visit.phase, visit
+    is_post_op = patient.status in (
+        Patient.Status.POST_OP_STARTED,
+        Patient.Status.POST_OP_DONE,
+    )
+    phase = 'POST_OP' if is_post_op else 'PRE_OP'
+    return phase, services.get_active_session(patient, phase)
 
 
 def _audio_storage_key(patient_id, phase, session, exercise_id, extension):
@@ -185,9 +244,8 @@ class PatientViewSet(viewsets.ModelViewSet):
         qs = Patient.objects.select_related('center').prefetch_related(
             'audio_files', 'feedback_entries', 'exercise_skips'
         )
-        if self.action == 'list':
-            # List only: `advance` creates sessions, which a prefetch would hide
-            # from its response.
+        if self.action in ('list', 'retrieve'):
+            # Reads only: actions that create visits must not see a stale prefetch.
             qs = qs.prefetch_related('sessions')
         return scope_to_center(qs, self.request.user)
 
@@ -231,7 +289,7 @@ class PatientViewSet(viewsets.ModelViewSet):
         """Advance patient to the next workflow step."""
         patient = self.get_object()
         try:
-            patient = services.advance_patient_step(patient)
+            patient = services.advance_patient_step(patient, actor=request.user.get_username())
             return Response(
                 PatientDetailSerializer(patient).data,
                 status=status.HTTP_200_OK,
@@ -273,41 +331,68 @@ class PatientViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='sessions')
     def create_session(self, request, pk=None):
-        """Create a new recording session for a patient (admin triggers post-op sessions)."""
+        """Plan a further visit for a patient."""
         patient = self.get_object()
-        phase = request.data.get('phase')
-
-        if phase not in ('PRE_OP', 'POST_OP'):
-            return Response(
-                {'error': 'Phase muss PRE_OP oder POST_OP sein.'},
-                status=status.HTTP_400_BAD_REQUEST,
+        serializer = VisitCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        data['planned'] = data.pop('planned_date', None)
+        try:
+            visit = services.add_visit(
+                patient, request.user.get_username(), data.pop('visit_type'), **data
             )
-
-        session = services.create_recording_session(patient, phase)
-
-        # Reopen the wizard for longitudinal follow-up sessions
-        if phase == 'POST_OP' and patient.status == Patient.Status.POST_OP_DONE:
-            patient.status = Patient.Status.POST_OP_STARTED
-            patient.save(update_fields=['status', 'updated_at'])
-
+        except schedule.VisitError as e:
+            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
         # TODO: Send email notification with QR code / recording link to patient
         return Response(
-            RecordingSessionSerializer(session).data,
-            status=status.HTTP_201_CREATED,
+            RecordingSessionSerializer(visit).data, status=status.HTTP_201_CREATED
         )
+
+    def _visit_action(self, action_func, session_id, **kwargs):
+        patient = self.get_object()
+        try:
+            visit = action_func(patient, session_id, self.request.user.get_username(), **kwargs)
+        except RecordingSession.DoesNotExist:
+            return _session_not_found(status.HTTP_404_NOT_FOUND)
+        except schedule.VisitError as e:
+            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(RecordingSessionSerializer(visit).data)
+
+    @action(
+        detail=True, methods=['post'], url_path=r'sessions/(?P<session_id>[^/.]+)/reschedule'
+    )
+    def reschedule_session(self, request, pk=None, session_id=None):
+        self.get_object()  # 404 for other centers before validating anything
+        serializer = VisitDatesSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        data['planned'] = data.pop('planned_date')
+        return self._visit_action(services.move_visit, session_id, **data)
+
+    @action(detail=True, methods=['post'], url_path=r'sessions/(?P<session_id>[^/.]+)/skip')
+    def skip_session(self, request, pk=None, session_id=None):
+        return self._visit_action(services.skip_visit, session_id)
+
+    @action(detail=True, methods=['post'], url_path=r'sessions/(?P<session_id>[^/.]+)/complete')
+    def complete_session(self, request, pk=None, session_id=None):
+        return self._visit_action(services.complete_visit, session_id)
 
     @action(detail=True, methods=['patch'], url_path=r'sessions/(?P<session_id>[^/.]+)')
     def update_session(self, request, pk=None, session_id=None):
         """Update a recording session's visit date (admin only)."""
         patient = self.get_object()
-        session = _find_session(session_id, patient=patient)
-        if session is None:
-            return Response({'error': 'Sitzung nicht gefunden.'}, status=status.HTTP_404_NOT_FOUND)
+        with transaction.atomic():
+            services.lock_patient(patient.pk)
+            session = _find_session(session_id, patient=patient)
+            if session is None:
+                return _session_not_found(status.HTTP_404_NOT_FOUND)
 
-        serializer = RecordingSessionVisitDateSerializer(session, data=request.data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        old_visit_date = session.visit_date
-        serializer.save()
+            serializer = RecordingSessionVisitDateSerializer(
+                session, data=request.data, partial=True
+            )
+            serializer.is_valid(raise_exception=True)
+            old_visit_date = session.visit_date
+            serializer.save()
 
         if session.visit_date != old_visit_date:
             try:
@@ -317,10 +402,10 @@ class PatientViewSet(viewsets.ModelViewSet):
                     patient=patient,
                     event_type=PatientAuditLog.EventType.EDIT,
                     event='Besuchsdatum bearbeitet',
-                    detail=f'Follow-up {session.session_number - 1}: {old_str} → {new_str}',
+                    detail=f'{schedule.visit_label(session)}: {old_str} → {new_str}',
                     files=[],
                     actor=PatientAuditLog.Actor.ADMIN,
-                    actor_name=getattr(request.user, 'username', 'admin'),
+                    actor_name=request.user.get_username(),
                 )
             except Exception:
                 logger.exception('Failed to write visit_date audit log for session %s', session.id)
@@ -502,7 +587,7 @@ class PatientPublicView(APIView):
         """Get public patient data."""
         try:
             patient = Patient.objects.prefetch_related(
-                'audio_files', 'exercise_skips', 'feedback_entries'
+                'audio_files', 'exercise_skips', 'feedback_entries', 'sessions'
             ).get(id=token)
         except Patient.DoesNotExist:
             return Response(
@@ -569,16 +654,10 @@ class PatientPublicAdvanceView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
         try:
-            patient = services.advance_patient_step(patient)
-            return Response(
-                PatientPublicSerializer(patient).data,
-                status=status.HTTP_200_OK,
-            )
-        except ValueError as e:
-            return Response(
-                {'error': str(e)},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+            patient = services.advance_patient_step(patient, by_patient=True)
+        except schedule.VisitError as e:
+            return _refused(e)
+        return Response(PatientPublicSerializer(patient).data, status=status.HTTP_200_OK)
 
 
 class PatientFeedbackView(APIView):
@@ -611,20 +690,25 @@ class PatientFeedbackView(APIView):
         serializer.is_valid(raise_exception=True)
 
         data = serializer.validated_data
-        feedback, created = PatientFeedback.objects.update_or_create(
-            patient=patient,
-            phase=data['phase'],
-            defaults={
-                'rating': data.get('rating'),
-                'comment': data.get('comment', ''),
-                'skipped': data.get('skipped', False),
-            },
-        )
+        if data['phase'] != 'POST_OP':
+            return _refused(schedule.refusal('feedback_not_due'))
+        with transaction.atomic():
+            patient = services.lock_patient(patient.pk)
+            if patient.feedback_entries.filter(phase='POST_OP').exists():
+                return _refused(schedule.refusal('feedback_exists'))
+            if not schedule.feedback_due(patient):
+                return _refused(schedule.refusal('feedback_not_due'))
+            feedback = PatientFeedback.objects.create(
+                patient=patient,
+                phase=data['phase'],
+                rating=data.get('rating'),
+                comment=data.get('comment', ''),
+                skipped=data.get('skipped', False),
+            )
 
         try:
-            phase_label = 'Prä-OP' if data['phase'] == 'PRE_OP' else 'Post-OP'
             if feedback.skipped:
-                detail_str = f'Feedback für {phase_label} übersprungen'
+                detail_str = 'Feedback für Post-OP übersprungen'
             else:
                 rating_val = feedback.rating
                 detail_str = f'Bewertung: {rating_val}/5 Sterne'
@@ -639,7 +723,7 @@ class PatientFeedbackView(APIView):
             PatientAuditLog.objects.create(
                 patient=patient,
                 event_type=PatientAuditLog.EventType.EDIT,
-                event='Feedback eingereicht' if created else 'Feedback aktualisiert',
+                event='Feedback eingereicht',
                 detail=detail_str,
                 files=[],
                 actor=PatientAuditLog.Actor.PATIENT,
@@ -651,8 +735,7 @@ class PatientFeedbackView(APIView):
             )
 
         return Response(
-            PatientFeedbackSerializer(feedback).data,
-            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+            PatientFeedbackSerializer(feedback).data, status=status.HTTP_201_CREATED
         )
 
 
@@ -675,31 +758,38 @@ class ExerciseSkipView(APIView):
         serializer.is_valid(raise_exception=True)
 
         data = serializer.validated_data
-        active_session = services.get_active_session(patient, data['phase'])
+        try:
+            session_id = _optional_uuid(request.data.get('session_id'))
+        except ValueError:
+            return _session_not_found()
         attempt_count, rejected_attempts = services.parse_recording_attempts(
             request.data.get('recording_attempts')
         )
         defaults = {'phase': data['phase'], 'rejected_attempts': rejected_attempts}
         if attempt_count is not None:
             defaults['attempt_count'] = attempt_count
-        skip, created = ExerciseSkip.objects.get_or_create(
-            patient=patient,
-            session=active_session,
-            exercise_id=data['exercise_id'],
-            defaults=defaults,
-        )
+        with transaction.atomic():
+            patient = services.lock_patient(patient.pk)
+            try:
+                visit = _patient_link_visit(patient, session_id, data['phase'])
+            except schedule.VisitError as e:
+                return _refused(e)
+            skip, created = ExerciseSkip.objects.get_or_create(
+                patient=patient,
+                session=visit,
+                exercise_id=data['exercise_id'],
+                defaults=defaults,
+            )
 
         if created:
             try:
                 exercise = Exercise.objects.filter(exercise_id=data['exercise_id']).first()
                 exercise_title = exercise.title if exercise else data['exercise_id']
-                phase_label = 'Prä-OP' if data['phase'] == 'PRE_OP' else 'Post-OP'
-
                 PatientAuditLog.objects.create(
                     patient=patient,
                     event_type=PatientAuditLog.EventType.EDIT,
                     event='Übung übersprungen',
-                    detail=f'Übung {exercise_title} übersprungen — {phase_label}',
+                    detail=f'Übung {exercise_title} übersprungen — {schedule.visit_label(visit)}',
                     files=[],
                     actor=PatientAuditLog.Actor.PATIENT,
                     actor_name=f'{patient.patient_id} (Patient)',
@@ -769,28 +859,10 @@ class AudioUploadView(APIView):
 
     def _store(self, request, token, patient, file, exercise_id, extension, content_type):
         """Write the recording into its slot. Runs under the patient's row lock."""
-        session_id = request.data.get('session_id')
-
-        if session_id:
-            # Admin uploading into a specific recording session (e.g. a
-            # particular follow-up card) — derive phase from the session
-            # itself rather than the patient's overall status.
-            session = _find_session(session_id, patient=patient)
-            if session is None:
-                return Response(
-                    {'error': 'Sitzung nicht gefunden.'},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            phase = session.phase
-        else:
-            # Patient wizard flow — derive phase from patient status and
-            # target the currently active session for that phase.
-            is_post_op = patient.status in (
-                Patient.Status.POST_OP_STARTED,
-                Patient.Status.POST_OP_DONE,
-            )
-            phase = 'POST_OP' if is_post_op else 'PRE_OP'
-            session = services.get_active_session(patient, phase)
+        slot = _upload_slot(request, patient)
+        if isinstance(slot, Response):
+            return slot
+        phase, session = slot
 
         key = _audio_storage_key(token, phase, session, exercise_id, extension)
 
@@ -893,13 +965,12 @@ class AudioPresignView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Determine phase
-        is_post_op = patient.status in (
-            Patient.Status.POST_OP_STARTED,
-            Patient.Status.POST_OP_DONE,
-        )
-        phase = 'POST_OP' if is_post_op else 'PRE_OP'
-        session = services.get_active_session(patient, phase)
+        with transaction.atomic():
+            patient = services.lock_patient(patient.pk)
+            slot = _upload_slot(request, patient)
+        if isinstance(slot, Response):
+            return slot
+        phase, session = slot
 
         extension = extension_for_content_type(content_type)
         if extension is None:
@@ -1002,6 +1073,17 @@ class AudioPresignConfirmView(APIView):
                         status=status.HTTP_400_BAD_REQUEST,
                     )
 
+            from_link = not request.user.is_authenticated
+            if from_link:
+                try:
+                    session_id = _optional_uuid(request.data.get('session_id'))
+                    if session != _patient_link_visit(patient, session_id, phase):
+                        raise schedule.refusal('wrong_visit')
+                except schedule.VisitError as e:
+                    return _refused(e)
+                except ValueError:
+                    return _session_not_found()
+
             if _may_not_replace(request.user) and services.recording_exists(
                 patient, phase, session, exercise_id, storage_key
             ):
@@ -1016,6 +1098,12 @@ class AudioPresignConfirmView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
+            if from_link:
+                # A retry or a re-recording takes the slot over instead of adding a row.
+                with signals.deletion_reason('rerecord'):
+                    AudioFile.objects.filter(
+                        patient=patient, session=session, phase=phase, exercise_id=exercise_id
+                    ).delete()
             audio_file = AudioFile.objects.create(
                 patient=patient,
                 session=session,

@@ -15,6 +15,7 @@ from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -138,7 +139,7 @@ class PatientPatchBypassTest(TestCase):
         self.patient.refresh_from_db()
         self.assertEqual(self.patient.status, Patient.Status.NEW)
 
-    def test_admin_patch_can_change_status(self):
+    def test_admin_patch_cannot_change_status(self):
         admin = User.objects.create_superuser('admin', 'a@b.c', 'pw')  # noqa: F841
         token = _jwt_for(self.client, 'admin', 'pw')
         self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token}')
@@ -147,23 +148,23 @@ class PatientPatchBypassTest(TestCase):
             {'status': 'POST_OP_DONE'},
             format='json',
         )
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
         self.patient.refresh_from_db()
-        # status is now a writable field
-        self.assertEqual(self.patient.status, Patient.Status.POST_OP_DONE)
+        self.assertEqual(self.patient.status, Patient.Status.NEW)
 
 
 class PresignConfirmExistenceTest(TestCase):
     def setUp(self):
         self.client = APIClient()
         self.patient = Patient.objects.create(patient_id='PC-001')
+        RecordingSession.objects.create(patient=self.patient, phase='PRE_OP', session_number=1)
         Exercise.objects.create(exercise_id='a_n', title='A', description='x', order=1)
 
     def _confirm(self):
         return self.client.post(
             f'/api/p/{self.patient.id}/audio/confirm/',
             {
-                'storage_key': f'{self.patient.id}/pre/a_n.webm',
+                'storage_key': f'{self.patient.id}/pre_1/a_n.webm',
                 'exerciseId': 'a_n',
                 'phase': 'PRE_OP',
             },
@@ -264,6 +265,7 @@ class AudioUploadCenterScopeTest(_TwoCentersMixin, TestCase):
         }
         self.s3 = {name: p.start() for name, p in patches.items()}
         self.addCleanup(mock.patch.stopall)
+        RecordingSession.objects.create(patient=self.patient_a, phase='PRE_OP', session_number=1)
 
     def _requests(self):
         base = f'/api/p/{self.patient_a.id}/audio'
@@ -273,7 +275,7 @@ class AudioUploadCenterScopeTest(_TwoCentersMixin, TestCase):
         yield self.client.post(
             f'{base}/confirm/',
             {
-                'storage_key': f'{self.patient_a.id}/pre/a_n.webm',
+                'storage_key': f'{self.patient_a.id}/pre_1/a_n.webm',
                 'exerciseId': 'a_n',
                 'phase': 'PRE_OP',
             },
@@ -305,10 +307,7 @@ class AudioUploadCenterScopeTest(_TwoCentersMixin, TestCase):
                 self.assertEqual(codes, expected)
 
     def test_presign_uses_active_session_folder(self):
-        for number in (1, 2):
-            RecordingSession.objects.create(
-                patient=self.patient_a, phase='PRE_OP', session_number=number
-            )
+        RecordingSession.objects.create(patient=self.patient_a, phase='PRE_OP', session_number=2)
         resp = self.client.post(
             f'/api/p/{self.patient_a.id}/audio/presign/', {'exerciseId': 'a_n'}, format='json'
         )
@@ -356,8 +355,12 @@ class PresignConfirmKeyValidationTest(_TwoCentersMixin, TestCase):
         self.assertEqual(AudioFile.objects.count(), 0)
 
     def test_session_folder_links_session(self):
+        Patient.objects.filter(pk=self.patient_a.pk).update(status='POST_OP_STARTED')
         session = RecordingSession.objects.create(
-            patient=self.patient_a, phase='POST_OP', session_number=2
+            patient=self.patient_a,
+            phase='POST_OP',
+            session_number=2,
+            started_at=timezone.now(),
         )
         with mock.patch('patients.services.audio_object_exists', return_value=True):
             resp = self._confirm(f'{self.patient_a.id}/post_2/a_n.webm', phase='POST_OP')
