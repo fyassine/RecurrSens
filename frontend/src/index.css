@@ -122,74 +122,24 @@ html:root[data-mantine-color-scheme='dark'] {
   outline-offset: 1px;
 }
 
-/* Week plan cards: hover or keyboard focus blurs the content, never the patient
-   ID, and shows the action over it. */
-.wp-action {
+/* The time left to undo a closed timeline card. */
+.wp-countdown {
   position: absolute;
   inset-inline: 0;
-  top: calc(50% - 12px);
-  display: flex;
-  height: 24px;
-  align-items: center;
-  justify-content: center;
-  padding: 0 2px;
-  border: 0;
-  border-radius: 4px;
+  bottom: 0;
+  height: 2px;
   background: var(--app-primary);
-  color: var(--app-surface);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
+  transform-origin: left;
+  animation: wp-countdown linear forwards;
 }
-.wp-blur,
-.wp-action {
-  transition:
-    filter 120ms,
-    opacity 120ms;
-}
-.wp-card:hover .wp-blur,
-.wp-card:has(:focus-visible) .wp-blur {
-  filter: blur(3px);
-}
-.wp-card:hover .wp-action,
-.wp-card:has(:focus-visible) .wp-action {
-  opacity: 1;
-  pointer-events: auto;
-}
-@media (hover: none) {
-  /* Stacked in a board column, side by side in a full-width card: one height per width. */
-  .wp-meta {
-    height: auto;
-    gap: 4px;
-  }
-  .wp-action {
-    position: static;
-    height: 32px;
-    min-width: 32px;
-    padding: 0 8px;
-    border: 1px solid var(--app-primary);
-    background: transparent;
-    color: var(--app-primary);
-    opacity: 1;
-    pointer-events: auto;
-  }
-  .wp-card .wp-blur {
-    filter: none;
-  }
-  @container (width < 700px) {
-    .wp-meta {
-      flex-direction: row;
-      align-items: center;
-      justify-content: space-between;
-    }
+@keyframes wp-countdown {
+  to {
+    transform: scaleX(0);
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .wp-blur,
-  .wp-action {
-    transition: none;
+  .wp-countdown {
+    display: none;
   }
 }
 

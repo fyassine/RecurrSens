@@ -97,6 +97,15 @@ export const patients: Patient[] = [
   make('MRI', '0053', { current_visit: visit('POD 7', 'PLANNED', 20, 1, 2) }),
   make('TUM', '0019', releasable(1)),
   make('MRI', '0047', releasable(0)),
+  // Enough for today, and for one future day, to collapse.
+  make('MRI', '0054', { current_visit: visit('POD 7', 'OPEN', 0, 1, 0) }),
+  make('MRI', '0055', { current_visit: visit('POD 7', 'OPEN', 0, 1, 2) }),
+  make('MRI', '0056', { current_visit: visit('POD 7', 'OPEN', 0, 1, 2) }),
+  make('MRI', '0057', { current_visit: visit('POD 7', 'PLANNED', 0, 0, 1) }),
+  make('MRI', '0058', { current_visit: visit('POD 7', 'OPEN', 0, 1, 1) }),
+  make('MRI', '0059', { current_visit: visit('POD 7', 'PLANNED', 3, 1, 2) }),
+  // Tomorrow's visit, its window already open.
+  make('MRI', '0060', { current_visit: visit('POD 7', 'OPEN', 1, 1, 2) }),
   make('MRI', '0045', { current_visit: visit('POD 7', 'PLANNED', 2, 1, 2) }),
   make('TUM', '0021', { current_visit: visit('POD 7', 'PLANNED', 12, 1, 2) }),
   make('MRI', '0029', {

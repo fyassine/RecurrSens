@@ -311,6 +311,24 @@ class PatientViewSet(viewsets.ModelViewSet):
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(PatientDetailSerializer(self.get_object()).data)
 
+    @action(detail=True, methods=['post'], url_path='hide-from-timeline')
+    def hide_from_timeline(self, request, pk=None):
+        """Body: {"session_ids": [...]}, or empty to hide the release suggestion."""
+        patient = self.get_object()
+        session_ids = request.data.get('session_ids')
+        try:
+            if session_ids is not None:
+                if not isinstance(session_ids, list) or not session_ids:
+                    raise ValueError
+                session_ids = [uuid.UUID(str(i)) for i in session_ids]
+        except ValueError:
+            return Response({'error': 'Ungültige Termine.'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            services.hide_from_timeline(patient, session_ids, request.user.get_username())
+        except schedule.VisitError as e:
+            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
     @action(detail=True, methods=['get'], url_path='completeness')
     def completeness(self, request, pk=None):
         """Check data completeness for a patient."""

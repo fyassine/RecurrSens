@@ -21,6 +21,8 @@ const adapter: AxiosAdapter = async (config) => {
   if (method === 'get' && url.endsWith('/pdf/')) {
     return reply(new Blob(['Vorschau: kein PDF'], { type: 'text/plain' }));
   }
+  // The timeline keeps hidden cards off itself until the page is reloaded.
+  if (method === 'post' && url.endsWith('/hide-from-timeline/')) return reply('', 204);
   const released = method === 'post' && url.match(/^\/patients\/([^/]+)\/release-post-op\/$/);
   if (released) {
     const patient = release(released[1]);

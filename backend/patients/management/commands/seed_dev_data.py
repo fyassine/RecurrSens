@@ -41,6 +41,17 @@ FAKE_RECORDINGS = {
     ],
 }
 
+# Post-op visits for the dashboard timeline: (visit type, planned day relative to today).
+# Negative days past the window show as overdue; None means waiting to be released.
+FAKE_TIMELINE = [
+    ('POD_1', -6), ('POD_2', -4), ('POD_7', -9),
+    ('POD_1', 0), ('POD_2', 0), ('POD_7', 0), ('POD_2', 1), ('POD_7', 1),
+    ('POD_1', 2), ('POD_7', 3), ('POD_2', 4), ('POD_7', 4), ('POD_1', 4), ('POD_7', 5),
+    ('POD_2', 6), ('POD_7', 7), ('POD_1', 8), ('POD_7', 9), ('POD_7', 10), ('POD_2', 11),
+    ('POD_7', 12), ('POD_1', 13), ('POD_7', 17), ('POD_7', 24),
+    (None, -3), (None, -11), (None, -25),
+]
+
 FAKE_DEVICE_INFO = {
     'parsed': {'browser': 'Chrome', 'os': 'macOS', 'device_type': 'Desktop'},
     'microphone': {'label': 'Fake test microphone'},
@@ -75,9 +86,19 @@ class Command(BaseCommand):
             help='Only add fake recordings to the existing FAKE-00N patients (no admin credentials needed).',
         )
 
+        parser.add_argument(
+            '--timeline',
+            action='store_true',
+            help='Only add FAKE-Tnn patients that fill the dashboard timeline of center MRI.',
+        )
+
     def handle(self, *args, **options):
         if not settings.DEBUG:
             raise CommandError('seed_dev_data only runs with DEBUG=True (development settings).')
+
+        if options['timeline']:
+            self.stdout.write(self.style.SUCCESS(f'Added {self._seed_timeline()} timeline patients.'))
+            return
 
         if options['recordings_only']:
             if not Patient.objects.filter(patient_id__in=FAKE_RECORDINGS).count() == len(FAKE_RECORDINGS):
@@ -147,6 +168,44 @@ class Command(BaseCommand):
                 started_at=timezone.now(),
             )
             schedule.plan_following(patient, patient.sessions.get(visit_type='POD_1'))
+
+    def _seed_timeline(self) -> int:
+        """One patient per FAKE_TIMELINE row, dated relative to the day of seeding."""
+        center, _ = Center.objects.get_or_create(name='MRI')
+        today = timezone.localdate()
+        added = 0
+        for number, (visit_type, offset) in enumerate(FAKE_TIMELINE, start=1):
+            day = today + timedelta(days=offset)
+            # A POD visit follows the operation; the pre-op recording was before that.
+            done = timezone.now() + timedelta(
+                days=offset if visit_type is None else min(offset, 0) - 10
+            )
+            with transaction.atomic():
+                patient, is_new = Patient.objects.get_or_create(
+                    patient_id=f'FAKE-T{number:02d}',
+                    defaults={
+                        'status': Patient.Status.PRE_OP_DONE,
+                        'center': center,
+                        'pre_op_date': done,
+                    },
+                )
+                if not is_new:
+                    continue
+                pre_op = schedule.ensure_pre_op_visit(patient)
+                pre_op.completed_at = done
+                pre_op.save(update_fields=['completed_at'])
+                if visit_type:
+                    before, after = schedule.WINDOWS[visit_type]
+                    schedule.create_visit(
+                        patient,
+                        'POST_OP',
+                        visit_type,
+                        planned_date=day,
+                        window_start=day - timedelta(days=before),
+                        window_end=day + timedelta(days=after),
+                    )
+                added += 1
+        return added
 
     def _seed_recordings(self) -> int:
         """Upload tiny WAV files to storage and create matching AudioFile rows."""

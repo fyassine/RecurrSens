@@ -536,6 +536,31 @@ def init_post_op_patient(patient: Patient, start_visit: str = 'POD_1') -> Patien
 # =============================================================================
 
 
+def hide_from_timeline(patient: Patient, session_ids: list | None, actor: str) -> None:
+    """
+    Stop showing open visits on the timeline, or with no *session_ids* the suggestion
+    to release post-op. Nothing about the schedule or the patient link changes.
+    """
+    with transaction.atomic():
+        patient = lock_patient(patient.pk)
+        if session_ids is None:
+            patient.release_hidden_at = timezone.now()
+            patient.save(update_fields=['release_hidden_at'])
+            detail = 'Vorschlag zur Post-OP-Freischaltung'
+        else:
+            visits = patient.sessions.filter(
+                pk__in=session_ids,
+                phase=RecordingSession.Phase.POST_OP,
+                completed_at=None,
+                skipped_at=None,
+            )
+            labels = schedule.visit_labels(patient.sessions.all())
+            detail = ', '.join(labels[v.pk] for v in visits)
+            if not visits.update(hidden_at=timezone.now()):
+                raise schedule.VisitError('Kein offener Termin zum Ausblenden.', 'invalid')
+        _audit_edit(patient, 'Aus der Zeitleiste ausgeblendet', detail, actor)
+
+
 def release_post_op(patient: Patient, actor: str) -> RecordingSession:
     with transaction.atomic():
         patient = lock_patient(patient.pk)

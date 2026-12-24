@@ -255,6 +255,11 @@ export async function releasePostOp(patientId: string): Promise<PatientDetail> {
   return data;
 }
 
+/** Off the timeline for good: the given visits, or without them the release suggestion. */
+export async function hideFromTimeline(patientId: string, sessionIds?: string[]): Promise<void> {
+  await api.post(`/patients/${patientId}/hide-from-timeline/`, sessionIds && { session_ids: sessionIds });
+}
+
 export async function rescheduleSession(
   patientId: string,
   sessionId: string,

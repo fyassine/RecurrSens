@@ -59,6 +59,46 @@ class TimelineTest(_Base):
         )
         self.assertNotIn(str(manual.sessions.get().pk), str(data['entries'][0]))
 
+    def test_hide(self):
+        patient = self._post_op()
+        visit = patient.sessions.get(visit_type='POD_1')
+        url = f'/api/patients/{patient.pk}/hide-from-timeline/'
+
+        def shown():
+            return [e['visit_type'] for e in self.staff.get(URL).data['entries']]
+
+        for bad in ([], ['x'], 'x'):
+            self.assertEqual(
+                self.staff.post(url, {'session_ids': bad}, format='json').status_code, 400
+            )
+        other = self._client(self.boss)
+        self.assertIn('POD_1', shown())
+        response = self.staff.post(url, {'session_ids': [str(visit.pk)]}, format='json')
+        self.assertEqual(response.status_code, 204)
+        self.assertNotIn('POD_1', shown())
+        visit.refresh_from_db()
+        self.assertIsNone(visit.skipped_at)
+        self.assertTrue(patient.audit_logs.filter(event='Aus der Zeitleiste ausgeblendet').exists())
+
+        # Moving the visit brings it back.
+        services.move_visit(patient, visit.pk, 'x', planned=date(2027, 1, 20))
+        self.assertIn('POD_1', shown())
+
+        foreign = self._post_op(self.other_center)
+        url = f'/api/patients/{foreign.pk}/hide-from-timeline/'
+        self.assertEqual(self.staff.post(url).status_code, 404)
+        self.assertEqual(other.post(url).status_code, 204)
+
+    def test_hide_release(self):
+        patient = Patient.objects.create(patient_id='r-1', status='PRE_OP_DONE', center=self.center)
+        self.assertEqual(len(self.staff.get(URL).data['to_release']), 1)
+        self.staff.post(f'/api/patients/{patient.pk}/hide-from-timeline/')
+        self.assertEqual(self.staff.get(URL).data['to_release'], [])
+        # Still releasable from the patient's page.
+        self.assertEqual(
+            self.staff.post(f'/api/patients/{patient.pk}/release-post-op/').status_code, 200
+        )
+
     def test_center_rules(self):
         self._post_op()
         other = self._post_op(self.other_center)

@@ -295,16 +295,24 @@ class DownloadBackfillMigrationTest(TransactionTestCase):
         leaves = executor.loader.graph.leaf_nodes()
         executor.migrate([('patients', '0018_require_profile_for_access')])
         self.addCleanup(lambda: MigrationExecutor(connection).migrate(leaves))
+        # The models of that time: today's have columns the old schema lacks.
+        old_apps = executor.loader.project_state(
+            [('patients', '0018_require_profile_for_access')]
+        ).apps
+        old_patient = old_apps.get_model('patients', 'Patient')
+        old_audio = old_apps.get_model('patients', 'AudioFile')
 
         exported_at = timezone.now()
-        patient = Patient.objects.create(patient_id='P1', last_exported_at=exported_at)
-        never = Patient.objects.create(patient_id='P2')
+        patient = old_patient.objects.create(
+            patient_id='P1', last_exported_at=exported_at, expires_at=exported_at
+        )
+        never = old_patient.objects.create(patient_id='P2', expires_at=exported_at)
         old, fresh, other = (
-            AudioFile.objects.create(patient=p, exercise_id='a_n', storage_key=key)
+            old_audio.objects.create(patient=p, exercise_id='a_n', storage_key=key)
             for p, key in ((patient, 'k1'), (patient, 'k2'), (never, 'k3'))
         )
-        AudioFile.objects.filter(pk=old.pk).update(created_at=exported_at - timedelta(days=1))
-        AudioFile.objects.filter(pk=fresh.pk).update(created_at=exported_at + timedelta(days=1))
+        old_audio.objects.filter(pk=old.pk).update(created_at=exported_at - timedelta(days=1))
+        old_audio.objects.filter(pk=fresh.pk).update(created_at=exported_at + timedelta(days=1))
 
         executor = MigrationExecutor(connection)
         executor.loader.build_graph()
