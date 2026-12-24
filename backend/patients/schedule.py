@@ -20,7 +20,7 @@ PODS = (VisitType.POD_1, VisitType.POD_2, VisitType.POD_7)
 # (days before, days after) the planned day
 WINDOWS = {
     VisitType.POD_1: (0, 1),
-    VisitType.POD_2: (0, 0),
+    VisitType.POD_2: (0, 1),
     VisitType.POD_7: (1, 2),
     VisitType.FURTHER: (1, 2),
 }

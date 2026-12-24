@@ -28,7 +28,7 @@ export const VISIT_TYPE_LABEL: Record<PlannableVisitType, string> = {
 /** Days before and after the planned day. */
 export const DEFAULT_BUFFER: Record<PlannableVisitType, { before: number; after: number }> = {
   POD_1: { before: 0, after: 1 },
-  POD_2: { before: 0, after: 0 },
+  POD_2: { before: 0, after: 1 },
   POD_7: { before: 1, after: 2 },
   FURTHER: { before: 1, after: 2 },
 };
