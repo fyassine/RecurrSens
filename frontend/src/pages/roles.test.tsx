@@ -75,7 +75,8 @@ describe('roles', () => {
 
   it('keeps both for a super admin', async () => {
     const dashboard = renderAt('/', 'SUPER_ADMIN');
-    expect(await screen.findByRole('button', { name: 'Patient löschen' })).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Weitere Aktionen für Patient 0042' }));
+    expect(await screen.findByRole('menuitem', { name: 'Löschen', hidden: true })).toBeInTheDocument();
     dashboard.unmount();
 
     renderAt('/details/p1', 'SUPER_ADMIN');

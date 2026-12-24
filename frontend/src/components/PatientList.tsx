@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ActionIcon,
@@ -13,6 +13,7 @@ import {
   Tooltip,
   UnstyledButton,
 } from '@mantine/core';
+import { notifications } from '@mantine/notifications';
 import {
   Search,
   Download,
@@ -31,7 +32,6 @@ import {
 } from 'lucide-react';
 import type { Patient } from '../types';
 import { PatientVisitBadge } from './Badges';
-import ReleasePostOpDialog from './ReleasePostOpDialog';
 import { ScheduleVisitDialog } from './VisitDialogs';
 import { isOpenState, isPreOpDone } from '../lib/visits';
 import { deletePatient, downloadPatientPdf } from '../api/client';
@@ -39,12 +39,7 @@ import { runExport } from '../utils/runExport';
 import { formatDate, formatDateTime, NO_RECORDING_DATE } from '../utils';
 import ConfirmDialog from './ConfirmDialog';
 import { useAppData } from '../context/AppDataContext';
-
-export type DashboardFilter =
-  | 'ALL'
-  | 'PRE_OP'
-  | 'POST_OP'
-  | 'RP';
+import PatientLink from './dashboard/PatientLink';
 
 type SortKey = keyof Patient;
 type Order = 'asc' | 'desc';
@@ -68,16 +63,19 @@ export default function PatientList({
   onExport,
   exporting = false,
   exportCount = 0,
+  toolbar,
 }: {
   patients: Patient[];
   loading: boolean;
   onRefresh: () => void;
   selectedIds: Set<string>;
   onSelectionChange: (ids: Set<string>) => void;
-  activeFilter?: DashboardFilter | null;
+  activeFilter?: 'PRE_OP' | 'POST_OP' | null;
   onExport?: () => void;
   exporting?: boolean;
   exportCount?: number;
+  /** Placed at the start of the toolbar. */
+  toolbar?: ReactNode;
 }) {
   const navigate = useNavigate();
   const { userRole } = useAppData();
@@ -94,7 +92,6 @@ export default function PatientList({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Patient | null>(null);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
-  const [releaseFor, setReleaseFor] = useState<Patient | null>(null);
   const [scheduleFor, setScheduleFor] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
@@ -114,8 +111,6 @@ export default function PatientList({
           return p.status === 'NEW' || p.status === 'CONSENT_GIVEN' || p.status === 'PRE_OP_DONE';
         case 'POST_OP':
           return p.status === 'POST_OP_STARTED' || p.status === 'POST_OP_DONE';
-        case 'RP':
-          return p.current_prediction_pre === 'INFECTED' || p.current_prediction_post === 'INFECTED';
         default:
           return true;
       }
@@ -191,6 +186,27 @@ export default function PatientList({
     onRefresh();
   };
 
+  const canSchedule = (p: Patient) =>
+    isPreOpDone(p.status) &&
+    !p.can_release_post_op &&
+    !p.deleted_at &&
+    !(p.current_visit && isOpenState(p.current_visit.state));
+
+  const copyLink = (p: Patient) => {
+    navigator.clipboard.writeText(`${window.location.origin}/p/${p.id}`);
+    setCopiedId(p.id);
+    setTimeout(() => setCopiedId(null), 2000);
+    // The menu closes on click, so its "Kopiert!" is never seen here.
+    notifications.show({ message: `Link für ${p.patient_id} kopiert.` });
+  };
+
+  const askDelete = (p: Patient) => {
+    setDeleteTarget(p);
+    setDeleteOpen(true);
+  };
+
+  const columns = showCenter ? 8 : 7;
+
   if (loading) {
     return (
       <div className="flex justify-center py-16">
@@ -217,16 +233,17 @@ export default function PatientList({
       <div className="section">
         {/* Toolbar */}
         <div className="flex flex-wrap items-center gap-3 border-b border-[var(--app-border)] px-3 py-2">
+          {toolbar}
           <TextInput
-            size="xs"
+            size="sm"
             placeholder={showCenter ? 'Patienten-ID oder Zentrum suchen…' : 'Patienten-ID suchen…'}
             value={search}
             onChange={(e) => setSearch(e.currentTarget.value)}
             leftSection={<Search size={14} />}
-            className="max-w-[280px] flex-1"
+            className="min-w-[200px] max-w-[280px] flex-1"
             aria-label="Patienten-ID suchen"
           />
-          {rpCount > 0 && activeFilter !== 'RP' && (
+          {rpCount > 0 && (
             <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--app-danger)]">
               <AlertTriangle size={14} />
               {rpCount} mit RP-Vorhersage in dieser Ansicht
@@ -237,7 +254,7 @@ export default function PatientList({
             <Button
               variant="outline"
               color="red"
-              size="xs"
+              size="sm"
               leftSection={<Trash2 size={14} />}
               onClick={() => setBulkDeleteOpen(true)}
             >
@@ -252,7 +269,7 @@ export default function PatientList({
             >
               <Button
                 variant="default"
-                size="xs"
+                size="sm"
                 leftSection={<Download size={14} />}
                 onClick={onExport}
                 loading={exporting}
@@ -293,10 +310,10 @@ export default function PatientList({
                 {showCenter && (
                   <SortHeader label="Zentrum" field="center_code" orderBy={orderBy} order={order} onSort={handleSort} />
                 )}
-                <SortHeader label="Erstellt am" field="created_at" orderBy={orderBy} order={order} onSort={handleSort} />
-                <SortHeader label="Status" field="status" orderBy={orderBy} order={order} onSort={handleSort} />
-                <SortHeader label="Aufnahmedatum" field="pre_op_date" orderBy={orderBy} order={order} onSort={handleSort} />
-                <SortHeader label="Letzte Aktivität" field="last_activity" orderBy={orderBy} order={order} onSort={handleSort} />
+                  <SortHeader label="Erstellt am" field="created_at" orderBy={orderBy} order={order} onSort={handleSort} />
+                  <SortHeader label="Status" field="status" orderBy={orderBy} order={order} onSort={handleSort} />
+                  <SortHeader label="Aufnahmedatum" field="pre_op_date" orderBy={orderBy} order={order} onSort={handleSort} />
+                  <SortHeader label="Letzte Aktivität" field="last_activity" orderBy={orderBy} order={order} onSort={handleSort} />
                 <Table.Th style={{ width: 120 }} />
               </Table.Tr>
             </Table.Thead>
@@ -325,9 +342,9 @@ export default function PatientList({
                     </Table.Td>
                     <Table.Td>
                       <span className="id-text inline-flex items-center gap-2 font-semibold text-[var(--app-primary)]">
-                        {p.patient_id}
+                        <PatientLink id={p.id} patientId={p.patient_id} />
                         {isRP && (
-                          <span className="rounded-[2px] border border-[var(--app-danger)] px-1 text-[11px] font-semibold leading-4 text-[var(--app-danger)]">
+                          <span className={`rounded-[2px] border border-[var(--app-danger)] px-1 font-semibold leading-4 text-[var(--app-danger)] text-xs`}>
                             RP
                           </span>
                         )}
@@ -342,7 +359,7 @@ export default function PatientList({
                     )}
                     <Table.Td className="tabular-nums" style={{ whiteSpace: 'nowrap' }}>{formatDate(p.created_at)}</Table.Td>
                     <Table.Td>
-                      <PatientStatusCell patient={p} onRelease={() => setReleaseFor(p)} />
+                      <PatientStatusCell patient={p} />
                     </Table.Td>
                     <Table.Td
                       className="tabular-nums"
@@ -362,7 +379,7 @@ export default function PatientList({
                           <Menu.Target>
                             <ActionIcon
                               aria-label={`Weitere Aktionen für Patient ${p.patient_id}`}
-                              size="sm"
+                              size={32}
                               variant="subtle"
                               color="gray"
                               onClick={(e) => e.stopPropagation()}
@@ -380,11 +397,7 @@ export default function PatientList({
                                   <Copy size={14} />
                                 )
                               }
-                              onClick={() => {
-                                navigator.clipboard.writeText(`${window.location.origin}/p/${p.id}`);
-                                setCopiedId(p.id);
-                                setTimeout(() => setCopiedId(null), 2000);
-                              }}
+                              onClick={() => copyLink(p)}
                             >
                               {copiedId === p.id ? 'Kopiert!' : 'Link kopieren'}
                             </Menu.Item>
@@ -394,6 +407,20 @@ export default function PatientList({
                             >
                               PDF öffnen
                             </Menu.Item>
+                                                          <Menu.Item
+                                leftSection={<ExternalLink size={14} />}
+                                component="a"
+                                href={`/p/${p.id}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                Patienten-Aufnahme öffnen
+                              </Menu.Item>
+                            {canSchedule(p) && (
+                              <Menu.Item leftSection={<CalendarPlus size={14} />} onClick={() => setScheduleFor(p.id)}>
+                                Termin planen
+                              </Menu.Item>
+                            )}
                             {canExport && (
                               <Menu.Item
                                 leftSection={<Download size={14} />}
@@ -402,56 +429,16 @@ export default function PatientList({
                                 Exportieren
                               </Menu.Item>
                             )}
+                            {canDelete && (
+                              <>
+                                <Menu.Divider />
+                                <Menu.Item color="red" leftSection={<Trash2 size={14} />} onClick={() => askDelete(p)}>
+                                  Löschen
+                                </Menu.Item>
+                              </>
+                            )}
                           </Menu.Dropdown>
                         </Menu>
-                        <Tooltip label="Patienten-Aufnahme öffnen">
-                          <ActionIcon
-                            aria-label="Patienten-Aufnahme öffnen"
-                            size="sm"
-                            variant="subtle"
-                            color="brand"
-                            component="a"
-                            href={`/p/${p.id}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(e: React.MouseEvent) => e.stopPropagation()}
-                          >
-                            <ExternalLink size={14} />
-                          </ActionIcon>
-                        </Tooltip>
-                        {isPreOpDone(p.status) && !p.can_release_post_op && !p.deleted_at && !(p.current_visit && isOpenState(p.current_visit.state)) && (
-                          <Tooltip label="Termin planen">
-                            <ActionIcon
-                              aria-label="Termin planen"
-                              size="sm"
-                              variant="subtle"
-                              color="brand"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setScheduleFor(p.id);
-                              }}
-                            >
-                              <CalendarPlus size={14} />
-                            </ActionIcon>
-                          </Tooltip>
-                        )}
-                        {canDelete && (
-                          <Tooltip label="Löschen">
-                            <ActionIcon
-                              aria-label="Patient löschen"
-                              size="sm"
-                              variant="subtle"
-                              color="red"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setDeleteTarget(p);
-                                setDeleteOpen(true);
-                              }}
-                            >
-                              <Trash2 size={14} />
-                            </ActionIcon>
-                          </Tooltip>
-                        )}
                       </div>
                     </Table.Td>
                   </Table.Tr>
@@ -459,7 +446,7 @@ export default function PatientList({
               })}
               {paginated.length === 0 && (
                 <Table.Tr>
-                  <Table.Td colSpan={showCenter ? 8 : 7} align="center" py="lg">
+                  <Table.Td colSpan={columns} align="center" py="lg">
                     <Text size="sm" c="dimmed">
                       {search
                         ? `Kein Patient zu „${search}" gefunden.`
@@ -481,7 +468,7 @@ export default function PatientList({
               <>
                 <ActionIcon
                   aria-label="Vorherige Seite"
-                  size="sm"
+                  size={32}
                   variant="subtle"
                   color="gray"
                   disabled={displayPage <= 1}
@@ -497,7 +484,7 @@ export default function PatientList({
                       key={btn}
                       onClick={() => setPageIndex(toInternalPage(btn as number))}
                       aria-current={displayPage === btn ? 'page' : undefined}
-                      className="flex h-6 min-w-6 items-center justify-center rounded-[4px] px-1 transition-colors"
+                      className={`flex items-center justify-center rounded-[4px] px-1 transition-colors h-8 min-w-8`}
                       style={{
                         ...FOOTER_TEXT,
                         border: '1px solid',
@@ -513,7 +500,7 @@ export default function PatientList({
                 )}
                 <ActionIcon
                   aria-label="Nächste Seite"
-                  size="sm"
+                  size={32}
                   variant="subtle"
                   color="gray"
                   disabled={displayPage >= totalPages}
@@ -532,8 +519,8 @@ export default function PatientList({
             <div className="flex items-center gap-2">
               <span style={{ ...FOOTER_TEXT, color: 'var(--mantine-color-dimmed)' }}>Zeilen:</span>
               <Select
-                size="xs"
-                w={72}
+                size="sm"
+                w={80}
                 aria-label="Einträge pro Seite"
                 allowDeselect={false}
                 data={PAGE_SIZE_OPTIONS.map((n) => String(n))}
@@ -550,14 +537,6 @@ export default function PatientList({
           </div>
         </div>
       </div>
-
-      {releaseFor && (
-        <ReleasePostOpDialog
-          patient={releaseFor}
-          onClose={() => setReleaseFor(null)}
-          onDone={onRefresh}
-        />
-      )}
 
       {scheduleFor && (
         <ScheduleVisitDialog
@@ -593,22 +572,10 @@ export default function PatientList({
   );
 }
 
-function PatientStatusCell({ patient, onRelease }: { patient: Patient; onRelease: () => void }) {
+function PatientStatusCell({ patient }: { patient: Patient }) {
   return (
     <span className="inline-flex items-center gap-2">
       <PatientVisitBadge patient={patient} />
-      {patient.can_release_post_op && (
-        <Button
-          size="compact-xs"
-          variant="light"
-          onClick={(e) => {
-            e.stopPropagation();
-            onRelease();
-          }}
-        >
-          Post-OP freischalten
-        </Button>
-      )}
       {patient.deleted_at && (
         <span className="text-xs font-semibold text-[var(--app-danger)]">Gelöscht</span>
       )}
@@ -631,10 +598,13 @@ function SortHeader({
 }) {
   const active = orderBy === field;
   return (
-    <Table.Th style={{ whiteSpace: 'nowrap', textAlign: 'left' }}>
+    <Table.Th
+      style={{ whiteSpace: 'nowrap', textAlign: 'left' }}
+      aria-sort={active ? (order === 'asc' ? 'ascending' : 'descending') : undefined}
+    >
       <UnstyledButton
         onClick={() => onSort(field)}
-        className="flex items-center gap-1"
+        className="flex min-h-8 items-center gap-1"
         style={{
           // Inline: Mantine's unlayered UnstyledButton font-size beats Tailwind's layered utilities.
           fontSize: '0.75rem',
