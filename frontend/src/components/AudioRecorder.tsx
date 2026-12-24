@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { ActionIcon, Button, Progress, Text } from '@mantine/core';
-import { Play, Square, Mic, RotateCcw } from 'lucide-react';
+import { Play, Square, Mic, RotateCcw, Check } from 'lucide-react';
 import AudioVisualizer from './AudioVisualizer';
 import { formatTime, getAudioDuration } from '../utils';
 import {
@@ -9,12 +9,15 @@ import {
   RECORDING_MESSAGES,
   type RejectReason,
 } from '../utils/audioCapture';
+import { getRecordingDeviceInfo, type RecordingDeviceInfo } from '../utils/deviceInfo';
+import { recordingCountdown } from '../utils/recordingCountdown';
 
 interface AudioRecorderProps {
   exampleAudioUrl?: string;
   micStream?: MediaStream | null;
   hasQualityError?: boolean;
-  onRecordingComplete: (blob: Blob) => void;
+  minSeconds: number;
+  onRecordingComplete: (blob: Blob, deviceInfo: RecordingDeviceInfo) => void;
   onRecordingReset?: () => void;
   onRecordingError?: (message: string, reason: RejectReason) => void;
 }
@@ -23,6 +26,7 @@ export default function AudioRecorder({
   exampleAudioUrl,
   micStream: externalStream,
   hasQualityError = false,
+  minSeconds,
   onRecordingComplete,
   onRecordingReset,
   onRecordingError,
@@ -120,6 +124,8 @@ export default function AudioRecorder({
       const mediaRecorder = new MediaRecorder(mediaStream, options);
       mediaRecorderRef.current = mediaRecorder;
       chunksRef.current = [];
+      // Read now: the label and settings are only reliable while the track is live.
+      const deviceInfo = getRecordingDeviceInfo(mediaStream);
 
       mediaRecorder.ondataavailable = (e) => {
         if (e.data.size > 0) chunksRef.current.push(e.data);
@@ -151,7 +157,7 @@ export default function AudioRecorder({
         }
 
         setAudioBlob(blob);
-        onRecordingComplete(blob);
+        onRecordingComplete(blob, { ...deviceInfo, audio_format: { mime_type: blob.type } });
         cleanupRecording(externalStream ? undefined : mediaStream);
 
         getAudioDuration(blob)
@@ -286,6 +292,8 @@ export default function AudioRecorder({
     onRecordingReset?.();
   };
 
+  const countdown = isRecording ? recordingCountdown(recordingDuration, minSeconds) : null;
+
   return (
     <div className="flex flex-col items-center gap-6">
       {/* Example */}
@@ -335,11 +343,35 @@ export default function AudioRecorder({
           >
             {isRecording ? <Square size={40} /> : <Mic size={40} />}
           </button>
-          <Text size="sm" c="dimmed" ta="center">
-            {isRecording
-              ? `Aufnahme läuft… (${formatTime(recordingDuration)})`
-              : 'Gedrückt halten zum Aufnehmen'}
-          </Text>
+          {/* Fixed height: a vertically centred page would otherwise shift the
+              button under the patient's finger. */}
+          <div className="flex h-16 w-full max-w-[320px] flex-col items-center gap-1">
+            <div aria-live="polite">
+              <Text
+                size="sm"
+                ta="center"
+                fw={countdown ? 600 : 400}
+                c={countdown ? (countdown.done ? 'green' : undefined) : 'dimmed'}
+                className="flex items-center justify-center gap-1"
+              >
+                {countdown?.done && <Check size={16} />}
+                {countdown ? countdown.label : 'Gedrückt halten zum Aufnehmen'}
+              </Text>
+            </div>
+            {countdown && (
+              <>
+                <Progress
+                  w="100%"
+                  value={countdown.percent}
+                  color={countdown.done ? 'green' : 'brand'}
+                  aria-label="Mindestdauer"
+                />
+                <Text size="xs" c="dimmed">
+                  Aufnahme läuft… ({formatTime(recordingDuration)})
+                </Text>
+              </>
+            )}
+          </div>
         </>
       )}
 

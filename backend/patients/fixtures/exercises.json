@@ -5,7 +5,7 @@
     "fields": {
       "exercise_id": "i_h",
       "title": "Vokal I (hohe Tonlage)",
-      "description": "Sagen Sie ca. 2 Sekunden ein hohes, klares \"Iiiii\".",
+      "description": "Sagen Sie mindestens 2 Sekunden ein hohes, klares \"Iiiii\".",
       "example_audio_url": "/examples/i_h.flac",
       "order": 1,
       "is_active": true
@@ -17,7 +17,7 @@
     "fields": {
       "exercise_id": "i_n",
       "title": "Vokal I (normale Tonlage)",
-      "description": "Sagen Sie ca. 2 Sekunden ein klares \"Iiiii\" in normaler Tonlage.",
+      "description": "Sagen Sie mindestens 2 Sekunden ein klares \"Iiiii\" in normaler Tonlage.",
       "example_audio_url": "/examples/i_n.flac",
       "order": 2,
       "is_active": true
@@ -29,7 +29,7 @@
     "fields": {
       "exercise_id": "i_l",
       "title": "Vokal I (tiefe Tonlage)",
-      "description": "Sagen Sie ca. 2 Sekunden ein tiefes \"Iiiii\".",
+      "description": "Sagen Sie mindestens 2 Sekunden ein tiefes \"Iiiii\".",
       "example_audio_url": "/examples/i_l.flac",
       "order": 3,
       "is_active": true
@@ -53,7 +53,7 @@
     "fields": {
       "exercise_id": "a_h",
       "title": "Vokal A (hohe Tonlage)",
-      "description": "Sagen Sie ca. 2 Sekunden ein hohes, klares \"Aaaaa\".",
+      "description": "Sagen Sie mindestens 2 Sekunden ein hohes, klares \"Aaaaa\".",
       "example_audio_url": "/examples/a_h.flac",
       "order": 5,
       "is_active": true
@@ -65,7 +65,7 @@
     "fields": {
       "exercise_id": "a_n",
       "title": "Vokal A (normale Tonlage)",
-      "description": "Sagen Sie ca. 2 Sekunden ein klares \"Aaaaa\" in normaler Tonlage.",
+      "description": "Sagen Sie mindestens 2 Sekunden ein klares \"Aaaaa\" in normaler Tonlage.",
       "example_audio_url": "/examples/a_n.flac",
       "order": 6,
       "is_active": true
@@ -77,7 +77,7 @@
     "fields": {
       "exercise_id": "a_l",
       "title": "Vokal A (tiefe Tonlage)",
-      "description": "Sagen Sie ca. 2 Sekunden ein tiefes \"Aaaaa\".",
+      "description": "Sagen Sie mindestens 2 Sekunden ein tiefes \"Aaaaa\".",
       "example_audio_url": "/examples/a_l.flac",
       "order": 7,
       "is_active": true
@@ -101,7 +101,7 @@
     "fields": {
       "exercise_id": "u_h",
       "title": "Vokal U (hohe Tonlage)",
-      "description": "Sagen Sie ca. 2 Sekunden ein hohes, klares \"Uuuuu\".",
+      "description": "Sagen Sie mindestens 2 Sekunden ein hohes, klares \"Uuuuu\".",
       "example_audio_url": "/examples/u_h.flac",
       "order": 9,
       "is_active": true
@@ -113,7 +113,7 @@
     "fields": {
       "exercise_id": "u_n",
       "title": "Vokal U (normale Tonlage)",
-      "description": "Sagen Sie ca. 2 Sekunden ein klares \"Uuuuu\" in normaler Tonlage.",
+      "description": "Sagen Sie mindestens 2 Sekunden ein klares \"Uuuuu\" in normaler Tonlage.",
       "example_audio_url": "/examples/u_n.flac",
       "order": 10,
       "is_active": true
@@ -125,7 +125,7 @@
     "fields": {
       "exercise_id": "u_l",
       "title": "Vokal U (tiefe Tonlage)",
-      "description": "Sagen Sie ca. 2 Sekunden ein tiefes \"Uuuuu\".",
+      "description": "Sagen Sie mindestens 2 Sekunden ein tiefes \"Uuuuu\".",
       "example_audio_url": "/examples/u_l.flac",
       "order": 11,
       "is_active": true

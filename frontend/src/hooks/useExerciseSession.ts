@@ -6,7 +6,7 @@ import {
   type RecordingQuality,
   type RejectReason,
 } from '../utils/audioCapture';
-import { getRecordingDeviceInfo } from '../utils/deviceInfo';
+import type { RecordingDeviceInfo } from '../utils/deviceInfo';
 import type { Exercise } from '../types';
 
 export function getMinDuration(exerciseId: string): number {
@@ -20,11 +20,11 @@ export function useExerciseSession(
   phase: 'PRE_OP' | 'POST_OP',
   onComplete: () => void,
   completedExerciseIds: string[] = [],
-  micStream?: MediaStream | null,
 ) {
   const [exercises, setExercises] = useState<Exercise[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [currentBlob, setCurrentBlob] = useState<Blob | null>(null);
+  const [currentDeviceInfo, setCurrentDeviceInfo] = useState<RecordingDeviceInfo | null>(null);
   const [currentQuality, setCurrentQuality] = useState<RecordingQuality | null>(null);
   // Every recording made for the current exercise and why the ones not kept
   // were dropped; sent with its upload or skip, reset per exercise.
@@ -59,8 +59,9 @@ export function useExerciseSession(
     });
   };
 
-  const handleRecordingComplete = async (blob: Blob) => {
+  const handleRecordingComplete = async (blob: Blob, deviceInfo: RecordingDeviceInfo) => {
     setCurrentBlob(blob.size > 0 ? blob : null);
+    setCurrentDeviceInfo(deviceInfo);
     setAudioQualityError(null);
     attemptsRef.current.attempt_count += 1;
 
@@ -78,12 +79,14 @@ export function useExerciseSession(
     attemptsRef.current.attempt_count += 1;
     logRejected(reason);
     setCurrentBlob(null);
+    setCurrentDeviceInfo(null);
     setCurrentQuality(null);
     setAudioQualityError(message);
   };
 
   const clearRecording = () => {
     setCurrentBlob(null);
+    setCurrentDeviceInfo(null);
     setCurrentQuality(null);
     setAudioQualityError(null);
     setSkipError(null);
@@ -135,7 +138,7 @@ export function useExerciseSession(
     try {
       const exerciseId = exercises[currentIndex].exercise_id;
       const deviceInfo = {
-        ...getRecordingDeviceInfo(micStream, currentBlob.type),
+        ...currentDeviceInfo,
         // Measured levels, kept with the recording to tune the limits later.
         ...(currentQuality ? { quality: currentQuality } : {}),
       };

@@ -67,19 +67,19 @@ const DEMO_EXERCISES: DemoExercise[] = [
   {
     exerciseId: 'i_n',
     title: 'Vokal I (normale Tonlage)',
-    description: 'Sagen Sie ca. 2 Sekunden lang ein klares "Iiiii" in normaler Tonlage.',
+    description: 'Sagen Sie mindestens 2 Sekunden lang ein klares "Iiiii" in normaler Tonlage.',
     minSeconds: 2,
   },
   {
     exerciseId: 'a_n',
     title: 'Vokal A (normale Tonlage)',
-    description: 'Sagen Sie ca. 2 Sekunden lang ein klares "Aaaaa" in normaler Tonlage.',
+    description: 'Sagen Sie mindestens 2 Sekunden lang ein klares "Aaaaa" in normaler Tonlage.',
     minSeconds: 2,
   },
   {
     exerciseId: 'u_n',
     title: 'Vokal U (normale Tonlage)',
-    description: 'Sagen Sie ca. 2 Sekunden lang ein klares "Uuuuu" in normaler Tonlage.',
+    description: 'Sagen Sie mindestens 2 Sekunden lang ein klares "Uuuuu" in normaler Tonlage.',
     minSeconds: 2,
   },
 ];
@@ -344,6 +344,7 @@ function RecordStep({
       <AudioRecorder
         key={exercise.exerciseId}
         hasQualityError={!!qualityError}
+        minSeconds={exercise.minSeconds}
         onRecordingComplete={onRecordingComplete}
         onRecordingError={onRecordingError}
         onRecordingReset={onRecordingReset}
