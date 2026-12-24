@@ -120,7 +120,7 @@ urlpatterns = [
         name='center-list',
     ),
     # =========================================================================
-    # Export (SUPER_ADMIN only)
+    # Export (dashboard users, limited to their center)
     # =========================================================================
     path(
         'export/',

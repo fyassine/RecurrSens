@@ -214,7 +214,10 @@ class ExportS3FailureTest(TestCase):
         s3 = mock.Mock()
         s3.get_object.side_effect = Exception('connection reset')
         with mock.patch('patients.services.get_s3_client', return_value=s3):
-            zip_bytes = services.export_patients_zip(patient_ids=[str(patient.id)])
+            bundle = services.build_export_zip(
+                services.select_export(Patient.objects.filter(id=patient.id), None, False)
+            )
+            zip_bytes = bundle.file.read()
 
         with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
             names = zf.namelist()

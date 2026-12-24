@@ -192,7 +192,10 @@ class DeviceInfoAPITest(TestCase):
         s3_mock.get_object.return_value = {'Body': io.BytesIO(b'audio-content')}
 
         with mock.patch('patients.services.get_s3_client', return_value=s3_mock):
-            zip_bytes = services.export_patients_zip(patient_ids=[str(self.patient.id)])
+            bundle = services.build_export_zip(
+                services.select_export(Patient.objects.filter(id=self.patient.id), None, False)
+            )
+            zip_bytes = bundle.file.read()
 
         with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
             namelist = zf.namelist()

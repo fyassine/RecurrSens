@@ -543,6 +543,55 @@ class AudioFile(models.Model):
         return f'{self.get_phase_display()} - {self.exercise_id} ({self.patient.patient_id})'
 
 
+class RecordingDownload(models.Model):
+    """
+    A recording has been downloaded by one "scope": a center, or (center NULL) the
+    super admins, who share one. A re-recording is a new AudioFile, so it counts
+    as new again.
+    """
+
+    audio_file = models.ForeignKey(
+        AudioFile, on_delete=models.CASCADE, related_name='downloads', verbose_name='Audiodatei'
+    )
+    center = models.ForeignKey(
+        Center,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='+',
+        verbose_name='Zentrum',
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='+',
+        verbose_name='Benutzer',
+    )
+    downloaded_at = models.DateTimeField(default=timezone.now, verbose_name='Heruntergeladen am')
+
+    class Meta:
+        verbose_name = 'Download'
+        verbose_name_plural = 'Downloads'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['audio_file', 'center'],
+                condition=models.Q(center__isnull=False),
+                name='unique_download_per_center',
+            ),
+            # NULLs never collide in a unique index, hence the second constraint.
+            models.UniqueConstraint(
+                fields=['audio_file'],
+                condition=models.Q(center__isnull=True),
+                name='unique_download_admin_scope',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.audio_file_id} → {self.center_id or "Super-Admins"}'
+
+
 class PatientFeedback(models.Model):
     """Patient feedback per phase (optional rating/comment, skippable)."""
 

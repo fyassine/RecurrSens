@@ -73,3 +73,25 @@ A slot is (patient, phase, session, exercise). A request with a JWT counts as st
 | `PATCH /api/audio/{id}/reassign/` onto a filled slot (any role) | `409` `{"error": "Im Ziel existiert bereits eine Aufnahme für diese Übung."}` |
 
 A malformed or unknown `session_id` / `session` answers `400`.
+
+### Export
+
+`GET /api/export/` — SUPER_ADMIN and CENTER_USER, always limited to the caller's center. Returns a streamed ZIP.
+
+| Parameter | Meaning |
+|---|---|
+| `ids` | Comma-separated patient UUIDs. Unknown or foreign ids are dropped; if none are left: `404` |
+| `new=1` | Only recordings not yet downloaded in the caller's scope (their center; super admins share one). Combines with `ids` |
+
+| Response | Meaning |
+|---|---|
+| `200` | ZIP with `Content-Length`, `Content-Disposition`, `X-Export-Filename`; `X-Export-Failed: <n>` if `n` recordings are missing (see `errors.txt` inside) |
+| `204` | `new=1` and nothing new (no body) |
+| `404` / `400` | No accessible patient among `ids` / malformed id |
+| `502` | None of the requested recordings could be fetched; nothing marked |
+
+File name: `<patient_id>_export_<date>.zip` for a single requested patient, `neue_sprachproben_<date>.zip` with `new=1`, else `patienten_export_<date>.zip`.
+
+Folders: `<patient_id>/prae_op/`, `prae_op_<n>/` from the second pre-op visit, `post_op_<n>/` (`post_op/` without session); duplicate names get `_2`, `_3`.
+
+Recordings are marked as downloaded only after the server has handed out the whole body. Behind a buffering reverse proxy that means "handed to the proxy".

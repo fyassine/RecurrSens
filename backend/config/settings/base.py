@@ -156,7 +156,7 @@ CORS_ALLOWED_ORIGINS = config(
     cast=Csv(),
 )
 CORS_ALLOW_CREDENTIALS = True
-CORS_EXPOSE_HEADERS = ['X-Export-Filename']
+CORS_EXPOSE_HEADERS = ['X-Export-Filename', 'X-Export-Failed']
 
 # ==============================================================================
 # CSRF
