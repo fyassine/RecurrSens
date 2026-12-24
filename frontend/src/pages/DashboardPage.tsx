@@ -138,7 +138,7 @@ export default function DashboardPage() {
       const updatedMs = new Date(p.updated_at).getTime();
       const hasEvent =
         (p.status === 'POST_OP_DONE' && updatedMs >= todayMs) ||
-        (p.prediction_pre !== 'TODO' && updatedMs >= todayMs) ||
+        (p.current_prediction_pre !== 'TODO' && p.current_prediction_pre !== 'FAILED' && updatedMs >= todayMs) ||
         (!!p.deleted_at && new Date(p.deleted_at).getTime() >= todayMs) ||
         (!p.deleted_at && new Date(p.expires_at).getTime() >= todayMs && new Date(p.expires_at).getTime() <= now) ||
         (new Date(p.created_at).getTime() >= todayMs);

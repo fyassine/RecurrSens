@@ -109,6 +109,8 @@ The domain model consists of three entities.
 erDiagram
     PATIENT ||--o{ AUDIOFILE : "belongs to (CASCADE)"
     EXERCISE ||--o{ AUDIOFILE : "references"
+    PATIENT ||--o{ RECORDINGSESSION : "has (CASCADE)"
+    RECORDINGSESSION ||--o{ AUDIOFILE : "groups (CASCADE)"
 
     EXERCISE {
         char exercise_id PK
@@ -125,16 +127,30 @@ erDiagram
         char gender
         date birth_date
         char diagnosis
-        char prediction_pre_post
-        float ai_percentage_rp_
-        char_or_float gradcam_
-        text ai_reasoning_
+        char prediction_pre_post "legacy"
+        float ai_percentage_rp_ "legacy"
+        char_or_float gradcam_ "legacy"
+        text ai_reasoning_ "legacy"
         datetime created_at
         datetime updated_at
+    }
+    RECORDINGSESSION {
+        uuid id PK
+        uuid patient_id FK
+        char phase
+        int session_number
+        datetime visit_date
+        char prediction
+        float ai_percentage_rp
+        char gradcam_prediction
+        float gradcam_percentage
+        text ai_reasoning
+        datetime ai_analyzed_at
     }
     AUDIOFILE {
         uuid id PK
         uuid patient_id FK
+        uuid session_id FK
         char exercise_id
         char phase
         char storage_key
@@ -157,7 +173,8 @@ Each transition is enforced by the `advance_patient_step()` service function, wh
 | `Patient.status` | NEW, CONSENT_GIVEN, PRE_OP_DONE, POST_OP_STARTED, POST_OP_DONE |
 | `Patient.gender` | M (male), W (female), D (diverse), ? (unknown) |
 | `Patient.diagnosis` | LEFT, RIGHT, BOTH, HEALTHY, TODO |
-| `Patient.prediction_*` | TODO, INFECTED, HEALTHY |
+| `RecordingSession.prediction` | TODO, INFECTED, HEALTHY, FAILED (AI result of that visit) |
+| `Patient.prediction_*` | TODO, INFECTED, HEALTHY, FAILED (legacy results, computed over all recordings of a phase; not attributable to a visit) |
 | `AudioFile.phase` | PRE_OP, POST_OP |
 
 ### 5.2 REST API
@@ -252,7 +269,7 @@ Domain logic is centralised in `patients/services.py`:
 
 Celery is configured with a Redis broker and `django-db` result back-end. A single shared task is defined:
 
-* **`run_inference_task(patient_id, phase)`**: Calls the external inference service at `/predict` and `/reasoning` endpoints. The payload includes the S3 bucket, audio file keys, patient gender, and age. Results (prediction label, confidence percentage, Grad-CAM outputs, reasoning text) are stored back on the `Patient` model. The task retries up to 3 times with a 30-second delay.
+* **`run_inference_task(patient_id, phase, session_id=None)`**: Calls the external inference service at `/predict` and `/reasoning` with the S3 bucket and the audio file keys of one visit (`RecordingSession`). Results (prediction label, confidence percentage, Grad-CAM outputs, reasoning text, analysis time) are stored on that session; other visits are not touched. Without `session_id` (messages queued by an earlier version) the phase's latest session is used. Only a phase with no session at all writes the legacy `Patient` fields, and never over an existing result. The task retries up to 3 times with a 30-second delay, then stores `FAILED`.
 
 ### 5.7 Dependencies
 
@@ -364,12 +381,14 @@ In both cases, an `AudioFile` database record is created linking the patient, ex
 
 ## 8. AI Inference Integration
 
-After the pre-operative (or post-operative) recording phase is completed, the `advance_patient_step()` function dispatches a Celery task (`run_inference_task`) that:
+Each time a recording visit is completed (status moves to `PRE_OP_DONE` or `POST_OP_DONE`, including follow-up visits), a Celery task (`run_inference_task`) is dispatched for that visit's `RecordingSession`. It:
 
-1.  Collects the S3 keys for all audio files of the relevant phase.
-2.  Sends a prediction request to the external inference service at `{INFERENCE_SERVICE_URL}/predict` with the audio storage keys, patient gender, and age.
+1.  Collects the S3 keys of the audio files of that session only.
+2.  Sends a prediction request to the external inference service at `{INFERENCE_SERVICE_URL}/predict` with the audio storage keys.
 3.  Sends a reasoning request to `/reasoning` for explainability outputs.
-4.  Stores the results on the `Patient` model: prediction label (`INFECTED`/`HEALTHY`), confidence percentage, Grad-CAM prediction and percentage, and reasoning text.
+4.  Stores the results on the `RecordingSession`: prediction label (`INFECTED`/`HEALTHY`), confidence percentage, Grad-CAM prediction and percentage, reasoning text and analysis time.
+
+Dashboards show, per phase, the latest valid result (newest visit first, then the legacy `Patient` fields); a failed analysis does not hide an earlier result.
 
 The task is configured with automatic retries (up to 3 attempts, 30-second delay) to handle transient inference service failures.
 

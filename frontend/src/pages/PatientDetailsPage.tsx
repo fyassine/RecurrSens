@@ -47,6 +47,7 @@ import { getRecordingDeviceInfo } from '../utils/deviceInfo';
 import { formatDate, formatDateTime, NO_RECORDING_DATE } from '../utils';
 import type { Exercise, AudioFile as AudioFileType } from '../types';
 import PatientHistorySidebar from '../components/PatientHistorySidebar';
+import { AiResultPanel, LegacyAiResults } from '../components/AiResultPanel';
 
 export default function PatientDetailsPage() {
   const { token } = useParams<{ token: string }>();
@@ -96,50 +97,53 @@ export default function PatientDetailsPage() {
       <PatientHeader patient={patient} onUpdated={fetchPatient} onBack={() => navigate('/')} />
 
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_440px] xl:grid-cols-[minmax(0,1fr)_520px]">
-        <RecordingTabs
-          tabs={[
-            {
-              key: 'pre',
-              label: 'Prä-OP',
-              count: patient.audio_files_pre.length,
-              content: (
-                <AudioSection
-                  title="Prä-OP Aufnahmen"
-                  audioFiles={patient.audio_files_pre}
-                  sessions={patient.sessions}
-                  phase="PRE_OP"
-                  date={patient.pre_op_date}
-                  sessionId={preOpSession?.id}
-                  isActiveSession
-                  patientId={patient.id}
-                  patientStatus={patient.status}
-                  onUploaded={fetchPatient}
-                  onSaveDate={(iso) => updatePatient(patient.id, { pre_op_date: iso })}
-                />
-              ),
-            },
-            ...postOpSections.map((sec) => ({
-              key: sec.key,
-              label: sec.title.replace(/ Aufnahmen$/, ''),
-              count: sec.audioFiles.length,
-              content: (
-                <AudioSection
-                  title={sec.title}
-                  audioFiles={sec.audioFiles}
-                  sessions={patient.sessions}
-                  phase="POST_OP"
-                  date={sec.date}
-                  sessionId={sec.sessionId}
-                  isActiveSession={sec.isActiveSession}
-                  patientId={patient.id}
-                  patientStatus={patient.status}
-                  onUploaded={fetchPatient}
-                  onSaveDate={sec.onSaveDate}
-                />
-              ),
-            })),
-          ]}
-        />
+        <div className="min-w-0">
+          <LegacyAiResults patient={patient} />
+          <RecordingTabs
+            tabs={[
+              {
+                key: 'pre',
+                label: 'Prä-OP',
+                count: patient.audio_files_pre.length,
+                content: (
+                  <AudioSection
+                    title="Prä-OP Aufnahmen"
+                    audioFiles={patient.audio_files_pre}
+                    sessions={patient.sessions}
+                    phase="PRE_OP"
+                    date={patient.pre_op_date}
+                    sessionId={preOpSession?.id}
+                    isActiveSession
+                    patientId={patient.id}
+                    patientStatus={patient.status}
+                    onUploaded={fetchPatient}
+                    onSaveDate={(iso) => updatePatient(patient.id, { pre_op_date: iso })}
+                  />
+                ),
+              },
+              ...postOpSections.map((sec) => ({
+                key: sec.key,
+                label: sec.title.replace(/ Aufnahmen$/, ''),
+                count: sec.audioFiles.length,
+                content: (
+                  <AudioSection
+                    title={sec.title}
+                    audioFiles={sec.audioFiles}
+                    sessions={patient.sessions}
+                    phase="POST_OP"
+                    date={sec.date}
+                    sessionId={sec.sessionId}
+                    isActiveSession={sec.isActiveSession}
+                    patientId={patient.id}
+                    patientStatus={patient.status}
+                    onUploaded={fetchPatient}
+                    onSaveDate={sec.onSaveDate}
+                  />
+                ),
+              })),
+            ]}
+          />
+        </div>
         <PatientHistorySidebar patientId={patient.id} refreshTrigger={patient.last_activity} />
       </div>
     </div>
@@ -402,6 +406,7 @@ function AudioSection({
   const [dateValue, setDateValue] = useState(toDatetimeLocal(date));
   const [savingDate, setSavingDate] = useState(false);
 
+  const session = sessions.find((s) => s.id === sessionId);
   const allSelected = audioFiles.length > 0 && selectedIds.size === audioFiles.length;
   const toggleAll = () => setSelectedIds(allSelected ? new Set() : new Set(audioFiles.map((f) => f.id)));
 
@@ -512,6 +517,11 @@ function AudioSection({
           />
         </div>
       </div>
+
+      {session && (
+        // Post-OP 1 also lists session-less recordings, which were never part of its analysis.
+        <AiResultPanel session={session} hasRecordings={audioFiles.some((f) => f.session === session.id)} />
+      )}
 
       {audioFiles.length === 0 ? (
         <div className="px-3 py-3 text-[13px] text-[var(--app-text-secondary)]">

@@ -92,7 +92,7 @@ export default function RightPanel({ patients }: { patients: Patient[] }) {
           sortDate: new Date(p.updated_at),
         });
       }
-      if (p.prediction_pre !== 'TODO') {
+      if (p.current_prediction_pre !== 'TODO' && p.current_prediction_pre !== 'FAILED') {
         events.push({
           text: <>KI-Prä-OP Vorhersage <strong>{p.patient_id}</strong> bereit</>,
           time: formatActivityTime(p.updated_at),

@@ -8,6 +8,9 @@ export interface Patient {
   status: PatientStatus;
   prediction_pre: PredictionStatus;
   prediction_post: PredictionStatus;
+  /** Latest valid result of the phase (visits first, then legacy); FAILED only if there is none. */
+  current_prediction_pre: PredictionStatus;
+  current_prediction_post: PredictionStatus;
   audio_count_pre: number;
   audio_count_post: number;
   current_post_op_session_number: number | null;
@@ -54,6 +57,12 @@ export interface RecordingSession {
   session_number: number;
   created_at: string;
   visit_date: string | null;
+  prediction: PredictionStatus;
+  ai_percentage_rp: number | null;
+  gradcam_prediction: string;
+  gradcam_percentage: number | null;
+  ai_reasoning: string;
+  ai_analyzed_at: string | null;
 }
 
 export interface AudioFile {
@@ -90,7 +99,7 @@ export type PatientStatus =
   | 'POST_OP_STARTED'
   | 'POST_OP_DONE';
 
-export type PredictionStatus = 'TODO' | 'INFECTED' | 'HEALTHY';
+export type PredictionStatus = 'TODO' | 'INFECTED' | 'HEALTHY' | 'FAILED';
 
 export type ActivityEventType = 'create' | 'upload' | 'export' | 'expiry' | 'delete' | 'edit' | 'view';
 

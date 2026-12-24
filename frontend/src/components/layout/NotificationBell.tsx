@@ -37,7 +37,7 @@ export default function NotificationBell({ tone = 'light' }: { tone?: 'light' | 
           sort: new Date(pt.updated_at).getTime(),
         });
       }
-      if (pt.prediction_pre !== 'TODO') {
+      if (pt.current_prediction_pre !== 'TODO' && pt.current_prediction_pre !== 'FAILED') {
         events.push({
           text: <>KI-Prä-OP Vorhersage <strong>{pt.patient_id}</strong> bereit</>,
           time: formatTime(pt.updated_at),

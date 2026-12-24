@@ -170,6 +170,10 @@ class PatientViewSet(viewsets.ModelViewSet):
         qs = Patient.objects.prefetch_related(
             'audio_files', 'feedback_entries', 'exercise_skips'
         ).all()
+        if self.action == 'list':
+            # List only: `advance` creates sessions, which a prefetch would hide
+            # from its response.
+            qs = qs.prefetch_related('sessions')
         if _get_role(self.request.user) == 'CENTER_USER':
             center = _get_center(self.request.user)
             if center is None:
