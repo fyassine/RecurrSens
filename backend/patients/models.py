@@ -15,7 +15,7 @@ import uuid
 from datetime import timedelta
 
 from django.conf import settings
-from django.core.validators import MaxValueValidator, MinValueValidator
+from django.core.validators import MaxValueValidator, MinValueValidator, RegexValidator
 from django.db import models
 from django.utils import timezone
 
@@ -32,6 +32,21 @@ def generate_access_code() -> str:
 class Center(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=200, unique=True, verbose_name='Zentrum')
+    code = models.CharField(  # noqa: DJ001 — NULL (not '') so that "no code" is not unique
+        max_length=10,
+        unique=True,
+        null=True,
+        blank=True,
+        validators=[RegexValidator(r'^[A-Z0-9]{2,10}\Z', '2 bis 10 Zeichen, nur A–Z und 0–9.')],
+        verbose_name='Kürzel',
+        help_text=(
+            'Kürzel für automatische Patienten-IDs, z. B. MRI → MRI_001, MRI_002. '
+            'Ohne Kürzel müssen IDs von Hand eingegeben werden. Vorhandene IDs werden '
+            'bei einer Änderung nicht umbenannt.'
+        ),
+    )
+    # Highest number ever handed out, so a number is not reused after a hard delete.
+    last_patient_number = models.PositiveIntegerField(default=0, editable=False)
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='Erstellt am')
 
     class Meta:
@@ -41,6 +56,18 @@ class Center(models.Model):
 
     def __str__(self):
         return self.name
+
+    def _normalise_code(self):
+        self.code = (self.code or '').strip().upper() or None
+
+    def clean_fields(self, exclude=None):
+        # Before the field validators run, so that lower-case input is accepted.
+        self._normalise_code()
+        super().clean_fields(exclude=exclude)
+
+    def save(self, *args, **kwargs):
+        self._normalise_code()
+        super().save(*args, **kwargs)
 
 
 class UserProfile(models.Model):

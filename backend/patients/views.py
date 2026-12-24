@@ -52,6 +52,7 @@ from .audio_validation import (
 from .models import (
     ACCESS_CODE_LENGTH,
     AudioFile,
+    Center,
     Exercise,
     ExerciseSkip,
     Patient,
@@ -67,6 +68,7 @@ from .permissions import (
     _get_role,
 )
 from .serializers import (
+    CenterSerializer,
     CompletenessSerializer,
     ExerciseSerializer,
     ExerciseSkipCreateSerializer,
@@ -167,9 +169,9 @@ class PatientViewSet(viewsets.ModelViewSet):
     lookup_field = 'pk'
 
     def get_queryset(self):
-        qs = Patient.objects.prefetch_related(
+        qs = Patient.objects.select_related('center').prefetch_related(
             'audio_files', 'feedback_entries', 'exercise_skips'
-        ).all()
+        )
         if self.action == 'list':
             # List only: `advance` creates sessions, which a prefetch would hide
             # from its response.
@@ -180,18 +182,6 @@ class PatientViewSet(viewsets.ModelViewSet):
                 return Patient.objects.none()
             return qs.filter(center=center)
         return qs
-
-    def perform_create(self, serializer):
-        # Pop write-only flag before passing validated data to save()
-        start_post_op = serializer.validated_data.pop('start_post_op', False)
-
-        if _get_role(self.request.user) == 'CENTER_USER':
-            patient = serializer.save(center=_get_center(self.request.user))
-        else:
-            patient = serializer.save()
-
-        if start_post_op:
-            services.init_post_op_patient(patient)
 
     def destroy(self, request, *args, **kwargs):
         if _get_role(request.user) != 'SUPER_ADMIN':
@@ -1214,6 +1204,15 @@ class ExerciseListView(generics.ListAPIView):
 # =============================================================================
 
 
+class CenterListView(generics.ListAPIView):
+    """Centers to choose from when a super admin creates a patient."""
+
+    permission_classes = [IsSuperAdmin]
+    serializer_class = CenterSerializer
+    queryset = Center.objects.all()
+    pagination_class = None
+
+
 class MeView(APIView):
     """Return the current user's role and center info."""
 
@@ -1228,6 +1227,7 @@ class MeView(APIView):
                 'role': role,
                 'center_id': str(center.id) if center else None,
                 'center_name': center.name if center else None,
+                'center_code': center.code if center else None,
             }
         )
 

@@ -17,7 +17,7 @@ import { useAppData } from '../context/AppDataContext';
 
 export default function LoginPage() {
   const navigate = useNavigate();
-  const { setUserRole, setCenterName } = useAppData();
+  const { setUserRole, setCenterName, setCenterCode } = useAppData();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -38,9 +38,11 @@ export default function LoginPage() {
         const me = await getMe();
         setUserRole(me.role);
         setCenterName(me.center_name);
+        setCenterCode(me.center_code);
       } catch {
         setUserRole(getUserRole());
         setCenterName(null);
+        setCenterCode(null);
       }
       navigate('/', { replace: true });
     } catch {

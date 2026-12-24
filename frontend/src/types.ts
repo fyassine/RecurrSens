@@ -5,6 +5,8 @@ export interface Patient {
   id: string;
   patient_id: string;
   center: string | null;
+  center_name: string | null;
+  center_code: string | null;
   status: PatientStatus;
   prediction_pre: PredictionStatus;
   prediction_post: PredictionStatus;
@@ -21,6 +23,12 @@ export interface Patient {
   created_at: string;
   updated_at: string;
   last_activity: string;
+}
+
+export interface Center {
+  id: string;
+  name: string;
+  code: string | null;
 }
 
 export interface PatientDetail extends Patient {

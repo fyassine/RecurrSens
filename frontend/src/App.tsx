@@ -28,12 +28,14 @@ export default function App() {
   const [patients, setPatients] = useState<Patient[]>([]);
   const [userRole, setUserRole] = useState<UserRole>(() => getUserRole());
   const [centerName, setCenterName] = useState<string | null>(null);
+  const [centerCode, setCenterCode] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
 
     const loadMe = async () => {
       if (!isLoggedIn()) {
         setCenterName(null);
+        setCenterCode(null);
         return;
       }
       try {
@@ -41,10 +43,12 @@ export default function App() {
         if (cancelled) return;
         setUserRole(data.role);
         setCenterName(data.center_name);
+        setCenterCode(data.center_code);
       } catch {
         if (cancelled) return;
         setUserRole(getUserRole());
         setCenterName(null);
+        setCenterCode(null);
       }
     };
 
@@ -65,6 +69,8 @@ export default function App() {
         setUserRole,
         centerName,
         setCenterName,
+        centerCode,
+        setCenterCode,
       }}
     >
       <BrowserRouter>

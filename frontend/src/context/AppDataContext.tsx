@@ -11,6 +11,9 @@ interface AppDataContextValue {
   setUserRole: (role: UserRole) => void;
   centerName: string | null;
   setCenterName: (name: string | null) => void;
+  /** Code of the user's own center; patient IDs are numbered automatically with it. */
+  centerCode: string | null;
+  setCenterCode: (code: string | null) => void;
 }
 
 export const AppDataContext = createContext<AppDataContextValue>({
@@ -22,6 +25,8 @@ export const AppDataContext = createContext<AppDataContextValue>({
   setUserRole: () => {},
   centerName: null,
   setCenterName: () => {},
+  centerCode: null,
+  setCenterCode: () => {},
 });
 
 export function useAppData() {
