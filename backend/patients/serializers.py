@@ -236,6 +236,7 @@ class PatientDetailSerializer(CurrentPredictionsMixin, serializers.ModelSerializ
     audio_files_pre = serializers.SerializerMethodField()
     audio_files_post = serializers.SerializerMethodField()
     sessions = RecordingSessionSerializer(many=True, read_only=True)
+    current_post_op_session_number = serializers.SerializerMethodField()
     last_activity = serializers.ReadOnlyField()
     access_code_formatted = serializers.ReadOnlyField()
 
@@ -269,6 +270,7 @@ class PatientDetailSerializer(CurrentPredictionsMixin, serializers.ModelSerializ
             'updated_at',
             # Sessions & Audio
             'sessions',
+            'current_post_op_session_number',
             'audio_files',
             'audio_files_pre',
             'audio_files_post',
@@ -283,6 +285,10 @@ class PatientDetailSerializer(CurrentPredictionsMixin, serializers.ModelSerializ
     def get_audio_files_post(self, obj):
         post_files = obj.audio_files.filter(phase='POST_OP')
         return AudioFileCompactSerializer(post_files, many=True).data
+
+    def get_current_post_op_session_number(self, obj):
+        session = get_active_session(obj, 'POST_OP')
+        return session.session_number if session else None
 
 
 class PatientPublicSerializer(serializers.ModelSerializer):

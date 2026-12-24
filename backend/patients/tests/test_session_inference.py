@@ -295,6 +295,15 @@ class SessionResultReadersTest(TestCase):
             self.assertEqual(data['current_prediction_post'], 'HEALTHY')
             self.assertEqual(data['prediction_post'], 'INFECTED')
 
+    def test_detail_names_the_active_post_op_session(self):
+        # The details page only completes a visit after an admin upload if it
+        # can tell which session is active.
+        field = 'current_post_op_session_number'
+        self.assertIsNone(PatientDetailSerializer(self.patient).data[field])
+        self._session('TODO')
+        self._session('TODO')
+        self.assertEqual(PatientDetailSerializer(self.patient).data[field], 2)
+
     def test_failed_follow_up_does_not_hide_an_earlier_result(self):
         self._session('FAILED')
         self.assertEqual(self.patient.current_prediction('POST_OP'), 'INFECTED')
