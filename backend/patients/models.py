@@ -58,6 +58,10 @@ class Center(models.Model):
     def __str__(self):
         return self.name
 
+    def save(self, *args, **kwargs):
+        self._normalise_code()
+        super().save(*args, **kwargs)
+
     def _normalise_code(self):
         self.code = (self.code or '').strip().upper() or None
 
@@ -65,10 +69,6 @@ class Center(models.Model):
         # Before the field validators run, so that lower-case input is accepted.
         self._normalise_code()
         super().clean_fields(exclude=exclude)
-
-    def save(self, *args, **kwargs):
-        self._normalise_code()
-        super().save(*args, **kwargs)
 
 
 class UserProfile(models.Model):
@@ -318,6 +318,14 @@ class Patient(models.Model):
     def __str__(self):
         return f'Patient {self.patient_id} ({self.get_status_display()})'
 
+    def save(self, *args, **kwargs):
+        if not self.expires_at:
+            retention_days = getattr(settings, 'DATA_RETENTION_DAYS', 7)
+            self.expires_at = timezone.now() + timedelta(days=retention_days)
+        if not self.access_code:
+            self.access_code = self._generate_unique_access_code()
+        super().save(*args, **kwargs)
+
     def current_prediction(self, phase: str) -> str:
         """
         Latest valid prediction of the phase: newest visit first, then the legacy value.
@@ -340,14 +348,6 @@ class Patient(models.Model):
         if self.PredictionStatus.FAILED in predictions:
             return self.PredictionStatus.FAILED.value
         return legacy
-
-    def save(self, *args, **kwargs):
-        if not self.expires_at:
-            retention_days = getattr(settings, 'DATA_RETENTION_DAYS', 7)
-            self.expires_at = timezone.now() + timedelta(days=retention_days)
-        if not self.access_code:
-            self.access_code = self._generate_unique_access_code()
-        super().save(*args, **kwargs)
 
     @classmethod
     def _generate_unique_access_code(cls) -> str:
