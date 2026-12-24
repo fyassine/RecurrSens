@@ -30,6 +30,7 @@ Endpoint summary:
 """
 
 import logging
+import re
 from datetime import datetime, timedelta
 
 from django.core.exceptions import ValidationError
@@ -101,6 +102,53 @@ def _audio_for_user(user, file_id):
         return qs.get(id=file_id)
     except AudioFile.DoesNotExist:
         return None
+
+
+def _patient_for_upload(user, token):
+    """Return the Patient if *user* may upload audio for it, else None.
+
+    Anonymous callers (patient link) and SUPER_ADMIN may reach every patient; a
+    CENTER_USER is restricted to patients in their own center.
+    """
+    qs = Patient.objects.all()
+    if user.is_authenticated and _get_role(user) == 'CENTER_USER':
+        center = _get_center(user)
+        if center is None:
+            return None
+        qs = qs.filter(center=center)
+    try:
+        return qs.get(id=token)
+    except Patient.DoesNotExist:
+        return None
+
+
+def _audio_storage_key(patient_id, phase, session, exercise_id, extension):
+    """Build the S3 key; the session folder keeps follow-up visits from overwriting each other."""
+    folder = 'post' if phase == 'POST_OP' else 'pre'
+    if session:
+        folder = f'{folder}_{session.session_number}'
+    return f'{patient_id}/{folder}/{exercise_id}.{extension}'
+
+
+def _parse_audio_storage_key(key, patient_id, exercise_id, phase):
+    """Check that *key* has the shape `_audio_storage_key` builds for these values.
+
+    Returns (is_valid, session_number); session_number is None for a folder
+    without a number.
+    """
+    if not isinstance(key, str):
+        return False, None
+    parts = key.split('/')
+    if len(parts) != 3 or parts[0] != str(patient_id):
+        return False, None
+    prefix = 'post' if phase == 'POST_OP' else 'pre'
+    folder = re.fullmatch(rf'{prefix}(?:_([1-9][0-9]{{0,8}}))?', parts[1])
+    extension = parts[2].rsplit('.', 1)[-1]
+    if not folder or extension not in ALLOWED_EXTENSIONS:
+        return False, None
+    if parts[2] != f'{exercise_id}.{extension}':
+        return False, None
+    return True, int(folder[1]) if folder[1] else None
 
 
 # =============================================================================
@@ -682,9 +730,8 @@ class AudioUploadView(APIView):
     throttle_scope = 'audio_upload'
 
     def post(self, request, token):
-        try:
-            patient = Patient.objects.get(id=token)
-        except Patient.DoesNotExist:
+        patient = _patient_for_upload(request.user, token)
+        if patient is None:
             return Response(
                 {'error': 'Patient nicht gefunden.'},
                 status=status.HTTP_404_NOT_FOUND,
@@ -727,7 +774,6 @@ class AudioUploadView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             phase = session.phase
-            phase_folder = 'post' if phase == 'POST_OP' else 'pre'
         else:
             # Patient wizard flow — derive phase from patient status and
             # target the currently active session for that phase.
@@ -736,14 +782,9 @@ class AudioUploadView(APIView):
                 Patient.Status.POST_OP_DONE,
             )
             phase = 'POST_OP' if is_post_op else 'PRE_OP'
-            phase_folder = 'post' if is_post_op else 'pre'
             session = services.get_active_session(patient, phase)
 
-        # Build storage key (include session number if session exists)
-        if session:
-            key = f'{token}/{phase_folder}_{session.session_number}/{exercise_id}.{extension}'
-        else:
-            key = f'{token}/{phase_folder}/{exercise_id}.{extension}'
+        key = _audio_storage_key(token, phase, session, exercise_id, extension)
 
         # Upload to S3
         try:
@@ -813,9 +854,8 @@ class AudioPresignView(APIView):
     throttle_scope = 'audio_upload'
 
     def post(self, request, token):
-        try:
-            patient = Patient.objects.get(id=token)
-        except Patient.DoesNotExist:
+        patient = _patient_for_upload(request.user, token)
+        if patient is None:
             return Response(
                 {'error': 'Patient nicht gefunden.'},
                 status=status.HTTP_404_NOT_FOUND,
@@ -842,7 +882,7 @@ class AudioPresignView(APIView):
             Patient.Status.POST_OP_DONE,
         )
         phase = 'POST_OP' if is_post_op else 'PRE_OP'
-        phase_folder = 'post' if is_post_op else 'pre'
+        session = services.get_active_session(patient, phase)
 
         extension = extension_for_content_type(content_type)
         if extension is None:
@@ -850,7 +890,7 @@ class AudioPresignView(APIView):
                 {'error': 'Nicht unterstütztes Audioformat.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        key = f'{token}/{phase_folder}/{exercise_id}.{extension}'
+        key = _audio_storage_key(token, phase, session, exercise_id, extension)
 
         try:
             upload_url = services.generate_presigned_upload_url(key, content_type)
@@ -880,9 +920,8 @@ class AudioPresignConfirmView(APIView):
     permission_classes = [IsAdminOrPatientToken]
 
     def post(self, request, token):
-        try:
-            patient = Patient.objects.get(id=token)
-        except Patient.DoesNotExist:
+        patient = _patient_for_upload(request.user, token)
+        if patient is None:
             return Response(
                 {'error': 'Patient nicht gefunden.'},
                 status=status.HTTP_404_NOT_FOUND,
@@ -898,12 +937,39 @@ class AudioPresignConfirmView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        suffix = storage_key.rsplit('.', 1)[-1].lower() if '.' in storage_key else ''
-        if suffix not in ALLOWED_EXTENSIONS:
+        if phase not in ('PRE_OP', 'POST_OP'):
             return Response(
-                {'error': 'Nicht unterstütztes Audioformat.'},
+                {'error': 'Phase muss PRE_OP oder POST_OP sein.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+        if not Exercise.objects.filter(exercise_id=exercise_id).exists():
+            return Response(
+                {'error': f'Unbekannte Übung: {exercise_id}.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # The key comes from the client, so it must point into this patient's
+        # own folder for exactly this exercise and phase.
+        is_valid, session_number = _parse_audio_storage_key(
+            storage_key, patient.id, exercise_id, phase
+        )
+        if not is_valid:
+            return Response(
+                {'error': 'Ungültiger storage_key.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        session = None
+        if session_number is not None:
+            session = RecordingSession.objects.filter(
+                patient=patient, phase=phase, session_number=session_number
+            ).first()
+            if session is None:
+                return Response(
+                    {'error': 'Sitzung nicht gefunden.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         # Verify the client actually uploaded the object before creating the DB
         # record. Without this, a client could confirm phantom files that break
@@ -920,6 +986,7 @@ class AudioPresignConfirmView(APIView):
 
         audio_file = AudioFile.objects.create(
             patient=patient,
+            session=session,
             exercise_id=exercise_id,
             phase=phase,
             storage_key=storage_key,
@@ -995,16 +1062,10 @@ class AudioFileReassignView(APIView):
         #   {patient_uuid}/post_{n}/{exercise}.{ext}     ← POST_OP, session n
         # ------------------------------------------------------------------
         old_key = audio_file.storage_key
-        patient_uuid = str(audio_file.patient.id)
         ext = old_key.rsplit('.', 1)[-1] if '.' in old_key else 'webm'
-        phase_prefix = 'pre' if new_phase == 'PRE_OP' else 'post'
-
-        if new_session is not None:
-            phase_folder = f'{phase_prefix}_{new_session.session_number}'
-        else:
-            phase_folder = phase_prefix
-
-        new_key = f'{patient_uuid}/{phase_folder}/{audio_file.exercise_id}.{ext}'
+        new_key = _audio_storage_key(
+            audio_file.patient.id, new_phase, new_session, audio_file.exercise_id, ext
+        )
 
         # Move the S3 object when the key changes
         if new_key != old_key:

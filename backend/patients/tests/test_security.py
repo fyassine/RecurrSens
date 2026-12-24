@@ -5,11 +5,15 @@ Security & access-control tests covering the P0/P1 fixes:
   - removal of the patient-facing PATCH status bypass
   - presign-confirm S3 existence check
   - race-safe PRE_OP session creation
+  - center-scoped audio upload / presign / confirm and patient viewset
+  - storage_key validation on presign-confirm
 """
 
 from unittest import mock
 
 from django.contrib.auth.models import User
+from django.core.cache import cache
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from rest_framework import status
 from rest_framework.test import APIClient
@@ -217,3 +221,163 @@ class ExportS3FailureTest(TestCase):
             self.assertIn('metadata.csv', names)
             self.assertIn('errors.txt', names)
             self.assertIn('connection reset', zf.read('errors.txt').decode())
+
+
+class _TwoCentersMixin:
+    def setUp(self):
+        cache.clear()  # upload throttle counters persist across tests
+        self.client = APIClient()
+        self.center_a = Center.objects.create(name='Center A')
+        self.center_b = Center.objects.create(name='Center B')
+        for username, center in (
+            ('user_a', self.center_a),
+            ('user_b', self.center_b),
+            ('no_center', None),
+        ):
+            user = User.objects.create_user(username, password='pw')
+            UserProfile.objects.create(user=user, role='CENTER_USER', center=center)
+        boss = User.objects.create_user('boss', password='pw')
+        UserProfile.objects.create(user=boss, role='SUPER_ADMIN')
+        self.patient_a = Patient.objects.create(patient_id='A-001', center=self.center_a)
+        Exercise.objects.create(exercise_id='a_n', title='A', description='x', order=1)
+        Exercise.objects.create(exercise_id='i_n', title='I', description='x', order=2)
+
+    def _auth(self, username):
+        self.client.credentials()
+        if username:
+            token = _jwt_for(self.client, username, 'pw')
+            self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token}')
+
+
+class AudioUploadCenterScopeTest(_TwoCentersMixin, TestCase):
+    def setUp(self):
+        super().setUp()
+        patches = {
+            'upload': mock.patch('patients.services.upload_audio_to_s3'),
+            'presign': mock.patch(
+                'patients.services.generate_presigned_upload_url', return_value='http://s3/put'
+            ),
+            'exists': mock.patch('patients.services.audio_object_exists', return_value=True),
+        }
+        self.s3 = {name: p.start() for name, p in patches.items()}
+        self.addCleanup(mock.patch.stopall)
+
+    def _requests(self):
+        base = f'/api/p/{self.patient_a.id}/audio'
+        webm = SimpleUploadedFile('a.webm', b'\x1a\x45\xdf\xa3' + b'0' * 32)
+        yield self.client.post(f'{base}/upload/', {'file': webm, 'exerciseId': 'a_n'})
+        yield self.client.post(f'{base}/presign/', {'exerciseId': 'a_n'}, format='json')
+        yield self.client.post(
+            f'{base}/confirm/',
+            {
+                'storage_key': f'{self.patient_a.id}/pre/a_n.webm',
+                'exerciseId': 'a_n',
+                'phase': 'PRE_OP',
+            },
+            format='json',
+        )
+
+    def test_foreign_or_centerless_user_gets_404(self):
+        for username in ('user_b', 'no_center'):
+            self._auth(username)
+            for resp in self._requests():
+                with self.subTest(username=username, path=resp.request['PATH_INFO']):
+                    self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
+                    self.assertEqual(resp.data['error'], 'Patient nicht gefunden.')
+        self.assertEqual(AudioFile.objects.count(), 0)
+        for name, fn in self.s3.items():
+            with self.subTest(s3=name):
+                fn.assert_not_called()
+
+    def test_own_center_super_admin_and_link_succeed(self):
+        for username in ('user_a', 'boss', None):
+            self._auth(username)
+            codes = [resp.status_code for resp in self._requests()]
+            with self.subTest(username=username):
+                self.assertEqual(codes, [201, 200, 201])
+
+    def test_presign_uses_active_session_folder(self):
+        for number in (1, 2):
+            RecordingSession.objects.create(
+                patient=self.patient_a, phase='PRE_OP', session_number=number
+            )
+        resp = self.client.post(
+            f'/api/p/{self.patient_a.id}/audio/presign/', {'exerciseId': 'a_n'}, format='json'
+        )
+        self.assertEqual(resp.data['storage_key'], f'{self.patient_a.id}/pre_2/a_n.webm')
+
+
+class PresignConfirmKeyValidationTest(_TwoCentersMixin, TestCase):
+    def _confirm(self, storage_key, exercise_id='a_n', phase='PRE_OP'):
+        return self.client.post(
+            f'/api/p/{self.patient_a.id}/audio/confirm/',
+            {'storage_key': storage_key, 'exerciseId': exercise_id, 'phase': phase},
+            format='json',
+        )
+
+    def test_bad_requests_rejected_without_touching_s3(self):
+        pid = self.patient_a.id
+        other = Patient.objects.create(patient_id='B-001', center=self.center_b)
+        key = f'{pid}/pre/a_n.webm'
+        cases = {
+            'foreign patient': (f'{other.id}/pre/a_n.webm',),
+            'wrong exercise': (f'{pid}/pre/i_n.webm',),
+            'unknown exercise': (f'{pid}/pre/zz.webm', 'zz'),
+            'wrong phase folder': (f'{pid}/post/a_n.webm',),
+            'invalid phase': (key, 'a_n', 'LATER'),
+            'non-string phase': (key, 'a_n', ['PRE_OP']),
+            'non-string exercise': (key, ['a_n']),
+            'missing session': (f'{pid}/pre_7/a_n.webm',),
+            'huge session number': (f'{pid}/pre_{"9" * 30}/a_n.webm',),
+            'bad extension': (f'{pid}/pre/a_n.exe',),
+            'dot segments': (f'{pid}/pre/../{other.id}/pre/a_n.webm',),
+            'dot folder': (f'{pid}/../a_n.webm',),
+            'double slash': (f'{pid}//pre/a_n.webm',),
+            'leading slash': (f'/{key}',),
+            'trailing newline': (f'{key}\n',),
+            'folder newline': (f'{pid}/pre\n/a_n.webm',),
+            'number key': (42,),
+            'list key': ([key],),
+            'object key': ({'k': key},),
+        }
+        with mock.patch('patients.services.audio_object_exists', return_value=True) as exists:
+            for name, args in cases.items():
+                with self.subTest(name):
+                    self.assertEqual(self._confirm(*args).status_code, 400)
+        exists.assert_not_called()
+        self.assertEqual(AudioFile.objects.count(), 0)
+
+    def test_session_folder_links_session(self):
+        session = RecordingSession.objects.create(
+            patient=self.patient_a, phase='POST_OP', session_number=2
+        )
+        with mock.patch('patients.services.audio_object_exists', return_value=True):
+            resp = self._confirm(f'{self.patient_a.id}/post_2/a_n.webm', phase='POST_OP')
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(AudioFile.objects.get().session, session)
+
+
+class PatientViewSetCenterIsolationTest(_TwoCentersMixin, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.patient_b = Patient.objects.create(patient_id='B-001', center=self.center_b)
+        self._auth('user_b')
+
+    def test_list_shows_only_own_center(self):
+        resp = self.client.get('/api/patients/')
+        self.assertEqual([p['patient_id'] for p in resp.data], ['B-001'])
+
+    def test_foreign_detail_and_advance_404(self):
+        url = f'/api/patients/{self.patient_a.id}/'
+        self.assertEqual(self.client.get(url).status_code, status.HTTP_404_NOT_FOUND)
+        resp = self.client.post(f'{url}advance/')
+        self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
+        self.patient_a.refresh_from_db()
+        self.assertEqual(self.patient_a.status, Patient.Status.NEW)
+
+    def test_center_user_cannot_delete(self):
+        for patient in (self.patient_a, self.patient_b):
+            resp = self.client.delete(f'/api/patients/{patient.id}/')
+            self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+            patient.refresh_from_db()
+            self.assertIsNone(patient.deleted_at)
