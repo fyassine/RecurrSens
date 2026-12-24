@@ -78,9 +78,29 @@ class PatientPdfTest(TestCase):
         for patient in (self.patient, other):
             self.assert_address(self.render_html(patient))
 
+    def test_links_open_patient_page_and_code_page(self):
+        html = self.render_html()
+        self.assertIn(f'<a href="{settings.APP_URL}/p/{self.patient.id}"><img class="qr-code"', html)
+        self.assertIn(f'href="{settings.APP_URL.rstrip("/")}/code"', html)
+        self.assertIn('src="data:image/svg+xml;base64,', html)
+
     def test_real_render(self):
-        pdf = services.generate_patient_pdf(self.patient)
+        with self.assertNoLogs('weasyprint', level='WARNING'):
+            pdf = services.generate_patient_pdf(self.patient)
         self.assertTrue(pdf.startswith(b'%PDF'))
+
+    def test_real_render_is_one_tagged_page_with_bundled_fonts(self):
+        with patch.object(services, 'HTML', wraps=services.HTML) as html:
+            services.generate_patient_pdf(self.patient)
+        document = services.HTML(**html.call_args.kwargs).render()
+        self.assertEqual(len(document.pages), 1)
+        pdf = document.write_pdf(pdf_variant='pdf/ua-1', uncompressed_pdf=True)
+        self.assertIn(b'/StructTreeRoot', pdf)
+        self.assertEqual(pdf.count(b'/S /Figure'), 2 + services._AG_LOGO_PATH.is_file())
+        self.assertIn(b'/Alt', pdf)
+        self.assertNotIn(b'/F 2\n', pdf)  # link annotations must not be flagged hidden
+        self.assertIn(b'Inter', pdf)
+        self.assertNotIn(b'DejaVu', pdf)
 
     def test_endpoint_returns_pdf_for_admin(self):
         client = APIClient()

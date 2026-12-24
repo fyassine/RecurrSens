@@ -4,6 +4,20 @@
 <meta charset="UTF-8">
 <title>Recurrensparese Diagnose – Sprachaufnahme Einladung</title>
 <style>
+  /* Bundled fonts (patients/assets/fonts), resolved against the base_url set in
+     services.generate_patient_pdf, so output does not depend on system fonts. */
+  @font-face {
+    font-family: "Inter";
+    font-weight: 400;
+    src: url("fonts/Inter-Regular.ttf") format("truetype");
+  }
+
+  @font-face {
+    font-family: "Inter";
+    font-weight: 700;
+    src: url("fonts/Inter-Bold.ttf") format("truetype");
+  }
+
   @page {
     size: A4;
     margin: 0;
@@ -15,34 +29,32 @@
     padding: 0;
   }
 
-  html, body {
-    width: 210mm;
-    height: 297mm;
-  }
-
+  /* Readability for patients: instructions at least 12pt, footer at least 9pt,
+     all text at least 7:1 contrast on white. Must stay legible in greyscale. */
   body {
-    font-family: "Segoe UI", Arial, Helvetica, sans-serif;
+    font-family: "Inter", "DejaVu Sans", Arial, sans-serif;
+    line-height: 1.4;
     color: #14213d;
     background: #ffffff;
   }
 
-  .page {
-    width: 210mm;
-    height: 297mm;
-    position: relative;
-    padding: 14mm 16mm 12mm 16mm;
-    display: flex;
-    flex-direction: column;
+  a {
+    color: inherit;
+    text-decoration: none;
   }
 
-  /* ---------- 1. LOGO ---------- */
+  .page {
+    position: relative;
+    width: 210mm;
+    height: 297mm;
+    padding: 14mm 18mm 12mm 18mm;
+  }
+
+  /* ---------- 1. LOGOS ---------- */
   .brand-row {
     display: flex;
     justify-content: flex-end;
-    align-items: flex-start;
-    border-bottom: 1.2pt solid #0b5fa5;
-    padding-bottom: 5mm;
-    margin-bottom: 7mm;
+    margin-bottom: 9mm;
   }
 
   .brand-row img {
@@ -61,134 +73,115 @@
   }
 
   /* ---------- 2. TASK HEADING ---------- */
-  .task-heading {
-    font-size: 22pt;
-    font-weight: 800;
-    color: #14213d;
-    margin-bottom: 2mm;
-  }
-
-  .task-sub {
-    font-size: 11pt;
-    color: #4a5a6b;
-    margin-bottom: 8mm;
-  }
-
-  /* ---------- 3. QR HERO ---------- */
-  .qr-hero {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    background: linear-gradient(180deg, #f7fafc 0%, #ffffff 100%);
-    border: 0.8pt solid #dbe4ec;
-    border-radius: 4mm;
-    padding: 8mm 0 6mm 0;
-    margin-bottom: 6mm;
-  }
-
-  .qr-code-box {
-    width: 52mm;
-    height: 52mm;
-    padding: 4mm;
-    background: #ffffff;
-    border: 1.2pt solid #14213d;
-    border-radius: 3mm;
-  }
-
-  .qr-code-box img {
-    display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-  }
-
-  /* ---------- 4. SCAN INSTRUCTION + FALLBACK ---------- */
-  .scan-instruction {
-    text-align: center;
-    font-size: 11pt;
-    font-weight: 600;
-    color: #14213d;
-    margin-top: 5mm;
-  }
-
-  .scan-sub {
-    text-align: center;
-    font-size: 8.5pt;
-    color: #6b7a8a;
-    margin-top: 1.5mm;
-  }
-
-  .fallback-block {
-    margin-top: 5mm;
-    text-align: center;
-    border-top: 0.5pt dashed #c3d0dc;
-    padding-top: 4mm;
-    width: 80%;
-  }
-
-  .fallback-label {
-    font-size: 9pt;
-    font-weight: 700;
-    color: #14213d;
-    margin-bottom: 1.5mm;
-  }
-
-  .fallback-hint {
-    font-size: 8.5pt;
-    color: #6b7a8a;
+  h1 {
+    font-size: 24pt;
+    line-height: 1.2;
     margin-bottom: 3mm;
   }
 
-  .fallback-code {
-    font-family: "Courier New", monospace;
-    font-size: 16pt;
-    font-weight: 700;
-    color: #0b5fa5;
-    background: #eaf3fb;
-    display: inline-block;
-    padding: 2mm 6mm;
-    border-radius: 2mm;
+  .nowrap {
+    white-space: nowrap;
   }
 
-  /* ---------- 5. PATIENT ID + FOOTER (unified bottom card) ---------- */
-  .bottom-section {
-    margin-top: auto;
-    border: 0.8pt solid #dbe4ec;
-    border-radius: 2mm;
-    overflow: hidden;
+  .task-sub {
+    font-size: 14pt;
+    color: #3b4a5c;
+    margin-bottom: 6mm;
   }
 
-  .patient-card {
-    background: #f4f7fa;
-    border-left: 2.2mm solid #0b5fa5;
-    border-bottom: 0.6pt solid #dbe4ec;
-    padding: 3.5mm 5mm;
+  /* ---------- 3. QR CODE + SCAN INSTRUCTION ---------- */
+  .scan {
+    text-align: center;
+    margin-bottom: 8mm;
   }
 
-  .patient-card .label {
-    font-size: 7.5pt;
-    text-transform: uppercase;
-    letter-spacing: 0.4pt;
-    color: #6b7a8a;
+  /* The image includes the 4-module quiet zone scanners need; keep it unframed. */
+  .qr-code {
+    display: block;
+    width: 88mm;
+    height: 88mm;
+    margin: 0 auto;
   }
 
-  .patient-card .value {
+  .scan h2 {
+    font-size: 19pt;
+    line-height: 1.25;
+  }
+
+  .scan p {
     font-size: 13pt;
-    font-weight: 800;
+    color: #3b4a5c;
+    margin-top: 1.5mm;
+  }
+
+  /* ---------- 4. FALLBACK CODE ---------- */
+  .fallback {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border: 1pt solid #5b6b7d;
+    border-radius: 3mm;
+    padding: 5mm 6mm;
+  }
+
+  .fallback-text {
+    width: 84mm;
+  }
+
+  .fallback h2 {
+    font-size: 14pt;
+    margin-bottom: 1mm;
+  }
+
+  .fallback p {
+    font-size: 12pt;
+  }
+
+  .fallback-url {
+    font-weight: 700;
+    overflow-wrap: anywhere;
+  }
+
+  .fallback-code {
+    width: 76mm; /* fits the widest possible code (all W/M) */
+    text-align: right;
+    white-space: nowrap;
+    font-size: 24pt;
+    font-weight: 700;
+    letter-spacing: 1pt;
+  }
+
+  /* ---------- 5. FOOTER (for staff) ---------- */
+  .footer {
+    position: absolute;
+    left: 18mm;
+    right: 18mm;
+    bottom: 12mm;
+    display: flex;
+    justify-content: space-between;
+    border-top: 0.8pt solid #5b6b7d;
+    padding-top: 3mm;
+    font-size: 9pt;
+    color: #3b4a5c;
+  }
+
+  .footer .left {
+    width: 52mm;
+  }
+
+  .footer .middle {
+    width: 50mm;
+  }
+
+  .patient-id {
+    overflow-wrap: anywhere;
+    font-size: 14pt;
+    font-weight: 700;
     color: #14213d;
   }
 
-  /* ---------- 6. FOOTER ---------- */
-  .footer {
-    padding: 3.5mm 5mm;
-    display: flex;
-    justify-content: space-between;
-    font-size: 7.5pt;
-    color: #8a97a5;
-  }
-
   .footer .right {
+    width: 70mm;
     text-align: right;
   }
 </style>
@@ -196,7 +189,7 @@
 <body>
   <div class="page">
 
-    <!-- 1. LOGO -->
+    <!-- 1. LOGOS -->
     <div class="brand-row{% if ag_logo_data_uri %} two-logos{% endif %}">
       {% if ag_logo_data_uri %}
       <img class="ag-logo" src="{{ ag_logo_data_uri }}" alt="Arbeitsgruppe Endokrine Chirurgie">
@@ -205,40 +198,39 @@
     </div>
 
     <!-- 2. TASK HEADING -->
-    <div class="task-heading">Ihre Sprachaufnahme für die Recurrensparese-Diagnose</div>
-    <div class="task-sub">Bitte scannen Sie den QR-Code und folgen Sie den Anweisungen auf Ihrem Smartphone.</div>
+    <h1>Ihre Sprachaufnahme für die <span class="nowrap">Recurrensparese-Diagnose</span></h1>
+    <p class="task-sub">Bitte scannen Sie den QR-Code und folgen Sie den Anweisungen auf Ihrem Smartphone.</p>
 
-    <!-- 3. QR HERO + 4. SCAN INSTRUCTION / FALLBACK -->
-    <div class="qr-hero">
-      <div class="qr-code-box">
-        <img src="{{ qr_data_uri }}" alt="QR-Code">
-      </div>
-      <div class="scan-instruction">Kamera-App öffnen &amp; Code scannen</div>
-      <div class="scan-sub">Funktioniert mit iPhone- und Android-Kamera, kein Login erforderlich</div>
-
-      <div class="fallback-block">
-        <div class="fallback-label">QR-Code funktioniert nicht?</div>
-        <div class="fallback-hint">Öffnen Sie {{ fallback_url }} auf Ihrem Smartphone und geben Sie diesen Code ein:</div>
-        <div class="fallback-code">{{ access_code_formatted }}</div>
-      </div>
+    <!-- 3. QR CODE + SCAN INSTRUCTION -->
+    <div class="scan">
+      <a href="{{ patient_url }}"><img class="qr-code" src="{{ qr_data_uri }}" alt="QR-Code: öffnet Ihre Sprachaufnahme"></a>
+      <h2>Kamera-App öffnen &amp; Code scannen</h2>
+      <p>Funktioniert mit iPhone- und Android-Kamera, kein Login erforderlich</p>
     </div>
 
-    <!-- 5+6. PATIENT ID + FOOTER (unified bottom card) -->
-    <div class="bottom-section">
-      <div class="patient-card">
-        <div class="label">Patienten-ID</div>
-        <div class="value">{{ patient_id }}</div>
+    <!-- 4. FALLBACK CODE -->
+    <div class="fallback">
+      <div class="fallback-text">
+        <h2>QR-Code funktioniert nicht?</h2>
+        <p>Öffnen Sie <a class="fallback-url" href="{{ fallback_url }}">{{ fallback_url }}</a> auf Ihrem Smartphone und geben Sie diesen Code ein:</p>
       </div>
-      <div class="footer">
-        <div class="left">
-          Erstellt am: {{ created_at }}<br>
-          {{ app_url }}
-        </div>
-        <div class="right">
-          TUM Klinikum Rechts der Isar, TU München<br>
-          Klinik und Poliklinik für Chirurgie<br>
-          Ismaninger Str. 22 &middot; 81675 München
-        </div>
+      <div class="fallback-code">{{ access_code_formatted }}</div>
+    </div>
+
+    <!-- 5. FOOTER -->
+    <div class="footer">
+      <div class="left">
+        Patienten-ID
+        <div class="patient-id">{{ patient_id }}</div>
+      </div>
+      <div class="middle">
+        Erstellt am: {{ created_at }}<br>
+        {{ app_url }}
+      </div>
+      <div class="right">
+        TUM Klinikum Rechts der Isar, TU München<br>
+        Klinik und Poliklinik für Chirurgie<br>
+        Ismaninger Str. 22 &middot; 81675 München
       </div>
     </div>
 
