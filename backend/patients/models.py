@@ -282,15 +282,16 @@ class Patient(models.Model):
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='Erstellt am')
     updated_at = models.DateTimeField(auto_now=True, verbose_name='Aktualisiert am')
 
-    # Data retention
+    # Unused since expiry was removed; kept (and still filled by save()) because the
+    # column is NOT NULL. Nothing is deleted based on it, see DATA_RETENTION_DAYS.
     expires_at = models.DateTimeField(
-        verbose_name='Läuft ab am', help_text='Datum, ab dem der Datensatz gelöscht werden soll'
+        verbose_name='Läuft ab am', help_text='Nicht mehr verwendet'
     )
     notification_sent_at = models.DateTimeField(
         null=True,
         blank=True,
         verbose_name='Benachrichtigung gesendet am',
-        help_text='Zeitpunkt, zu dem die Ablauf-Benachrichtigung versendet wurde',
+        help_text='Nicht mehr verwendet',
     )
 
     # Soft delete
@@ -306,7 +307,7 @@ class Patient(models.Model):
         null=True,
         blank=True,
         verbose_name='Zuletzt exportiert am',
-        help_text='Zeitpunkt des letzten ZIP-Exports; Pflichtbedingung für automatische Löschung',
+        help_text='Zeitpunkt des letzten ZIP-Exports',
     )
 
     class Meta:
@@ -361,11 +362,6 @@ class Patient(models.Model):
         """Access code as XXXX-XXXX for display/printing."""
         code = self.access_code or ''
         return f'{code[:4]}-{code[4:]}' if len(code) == ACCESS_CODE_LENGTH else code
-
-    @property
-    def is_expiring_soon(self) -> bool:
-        """True if expires within the next 24 hours."""
-        return self.expires_at <= timezone.now() + timedelta(hours=24)
 
     @property
     def is_deleted(self) -> bool:
@@ -678,7 +674,7 @@ class PatientAuditLog(models.Model):
     Records every meaningful action taken on or by a patient:
     - Administrative actions (create, edit, export, delete)
     - Patient-initiated uploads
-    - System-generated events (expiry scheduling)
+    - System-generated events
 
     This model is intentionally write-once: entries should never be
     updated or deleted (they are the authoritative audit trail).

@@ -74,12 +74,11 @@ class PatientAdmin(admin.ModelAdmin):
         'audio_count_post',
         'session_count',
         'is_soft_deleted',
-        'expires_at',
         'created_at',
     )
     list_filter = ('status', 'prediction_pre', 'prediction_post', 'deleted_at', 'center')
     search_fields = ('patient_id',)
-    readonly_fields = ('id', 'created_at', 'updated_at', 'notification_sent_at', 'deleted_at')
+    readonly_fields = ('id', 'created_at', 'updated_at', 'deleted_at')
     ordering = ('-created_at',)
     actions = [soft_delete_patients, create_postop_session]
 
@@ -88,7 +87,7 @@ class PatientAdmin(admin.ModelAdmin):
         (
             'Datenschutz',
             {
-                'fields': ('expires_at', 'notification_sent_at', 'deleted_at'),
+                'fields': ('deleted_at',),
             },
         ),
         (

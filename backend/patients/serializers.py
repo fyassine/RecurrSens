@@ -250,7 +250,6 @@ class PatientListSerializer(
             'pre_op_date',
             'post_op_date',
             'deleted_at',
-            'expires_at',
             'created_at',
             'updated_at',
             'last_activity',
@@ -313,7 +312,6 @@ class PatientDetailSerializer(
             'current_prediction_post',
             # Metadata
             'deleted_at',
-            'expires_at',
             'created_at',
             'updated_at',
             # Sessions & Audio
@@ -483,7 +481,6 @@ class PatientUpdateSerializer(serializers.ModelSerializer):
 
     patient_id = serializers.CharField(max_length=100)
     created_at = serializers.DateTimeField(required=False)
-    expires_at = serializers.DateTimeField(required=False)
 
     class Meta:
         model = Patient
@@ -493,7 +490,6 @@ class PatientUpdateSerializer(serializers.ModelSerializer):
             'pre_op_date',
             'post_op_date',
             'created_at',
-            'expires_at',
         ]
 
     def validate_patient_id(self, value):
@@ -524,7 +520,6 @@ class PatientUpdateSerializer(serializers.ModelSerializer):
         old_status = instance.status
         old_patient_id = instance.patient_id
         old_created_at = instance.created_at
-        old_expires_at = instance.expires_at
 
         new_status = validated_data.get('status', old_status)
 
@@ -563,12 +558,6 @@ class PatientUpdateSerializer(serializers.ModelSerializer):
                     old_date_str = old_created_at.strftime('%d.%m.%Y')
                     new_date_str = new_created_at.strftime('%d.%m.%Y')
                     changed_fields.append(f'Erstellungsdatum: {old_date_str} → {new_date_str}')
-            if 'expires_at' in validated_data and validated_data['expires_at'] is not None:
-                new_expires_at = validated_data['expires_at']
-                if old_expires_at.date() != new_expires_at.date():
-                    old_exp_str = old_expires_at.strftime('%d.%m.%Y')
-                    new_exp_str = new_expires_at.strftime('%d.%m.%Y')
-                    changed_fields.append(f'Ablaufdatum: {old_exp_str} → {new_exp_str}')
 
             if changed_fields:
                 PatientAuditLog.objects.create(

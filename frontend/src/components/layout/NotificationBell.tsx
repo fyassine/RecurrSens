@@ -26,7 +26,6 @@ export default function NotificationBell({ tone = 'light' }: { tone?: 'light' | 
   const infoColor = theme.colors.cyan[6];
 
   const activities = useMemo(() => {
-    const nowMs = Date.now();
     const events: { text: React.ReactNode; time: string; dotColor: string; sort: number }[] = [];
     for (const pt of patients) {
       if (pt.status === 'POST_OP_DONE') {
@@ -51,13 +50,6 @@ export default function NotificationBell({ tone = 'light' }: { tone?: 'light' | 
           time: formatTime(pt.deleted_at),
           dotColor: errorColor,
           sort: new Date(pt.deleted_at).getTime(),
-        });
-      } else if (new Date(pt.expires_at).getTime() <= nowMs) {
-        events.push({
-          text: <>Ablaufdatum <strong>{pt.patient_id}</strong> überschritten</>,
-          time: formatTime(pt.expires_at),
-          dotColor: errorColor,
-          sort: new Date(pt.expires_at).getTime(),
         });
       }
       events.push({

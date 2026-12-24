@@ -58,7 +58,7 @@ if DB_BACKUP_ENABLED and not (DB_BACKUP_GPG_RECIPIENT and DB_BACKUP_GPG_PUBLIC_K
 
 # ==============================================================================
 # Notification email — production ran for months on the console backend with
-# ADMIN_NOTIFICATION_EMAIL left at admin@example.com, so every retention warning
+# ADMIN_NOTIFICATION_EMAIL left at admin@example.com, so every notification
 # was written to container stdout and no human ever saw one. Warn loudly rather
 # than pretending the notifications are being delivered.
 # ==============================================================================
@@ -66,7 +66,7 @@ if 'console' in EMAIL_BACKEND or ADMIN_NOTIFICATION_EMAIL.endswith('@example.com
     warnings.warn(
         'Notification email is not configured (EMAIL_BACKEND='
         f'{EMAIL_BACKEND!r}, ADMIN_NOTIFICATION_EMAIL={ADMIN_NOTIFICATION_EMAIL!r}). '  # noqa: F405
-        'Expiry and backup notifications will be discarded to stdout.',
+        'Backup notifications will be discarded to stdout.',
         RuntimeWarning,
         stacklevel=2,
     )

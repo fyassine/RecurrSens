@@ -334,14 +334,19 @@ class PatientViewSet(viewsets.ModelViewSet):
 
         Combines database audit log entries (PatientAuditLog) with filtered
         synthesised legacy events (for actions preceding the first audit log entry,
-        or for de-duplicating patient creation/expiry).
+        or for de-duplicating patient creation).
         """
         import uuid as _uuid
 
         patient = self.get_object()
 
         # Retrieve real database audit logs
-        audit_qs = PatientAuditLog.objects.filter(patient=patient).order_by('-created_at')
+        # Expiry no longer exists; old entries stay in the table but are not shown.
+        audit_qs = (
+            PatientAuditLog.objects.filter(patient=patient)
+            .exclude(event_type=PatientAuditLog.EventType.EXPIRY)
+            .order_by('-created_at')
+        )
 
         db_events = [
             {
@@ -425,22 +430,7 @@ class PatientViewSet(viewsets.ModelViewSet):
                     }
                 )
 
-        # 4. Scheduled expiry (if not already logged in DB)
-        if 'expiry' not in db_event_types:
-            fallback_events.append(
-                {
-                    'id': f'expiry-{patient.id}',
-                    'type': 'expiry',
-                    'event': 'Automatische Ablaufmarkierung geplant',
-                    'detail': f'Datensatz zum Löschen vorgemerkt (Ablauf: {patient.expires_at.strftime("%d.%m.%Y")})',
-                    'files': [],
-                    'actor': 'system',
-                    'actor_name': 'System',
-                    'timestamp': patient.created_at,
-                }
-            )
-
-        # 5. Soft deletion (preceding the earliest DB log)
+        # 4. Soft deletion (preceding the earliest DB log)
         if patient.deleted_at:
             if not earliest_db_ts or patient.deleted_at < earliest_db_ts:
                 fallback_events.append(

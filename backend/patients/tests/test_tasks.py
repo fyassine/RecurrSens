@@ -20,7 +20,6 @@ from patients.models import AudioFile, Patient, PatientAuditLog
 from patients.tasks import (
     _backup_audio_objects,
     backup_database_snapshot,
-    check_data_expiry,
     run_inference_task,
 )
 
@@ -89,62 +88,6 @@ class RunInferenceTaskTest(TestCase):
 
         self.patient.refresh_from_db()
         self.assertEqual(self.patient.prediction_pre, Patient.PredictionStatus.FAILED)
-
-
-class CheckDataExpiryTest(TestCase):
-    @override_settings(
-        EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
-        ADMIN_NOTIFICATION_EMAIL='admin@example.com',
-    )
-    def test_expiring_patient_emails_admin_and_marks_notified(self):
-        patient = Patient.objects.create(
-            patient_id='EXP-001',
-            expires_at=timezone.now() + timezone.timedelta(hours=12),
-        )
-        check_data_expiry()
-
-        patient.refresh_from_db()
-        self.assertIsNotNone(patient.notification_sent_at)
-        self.assertEqual(len(mail.outbox), 1)
-        self.assertIn('EXP-001', mail.outbox[0].subject)
-
-    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
-    def test_email_failure_still_marks_notified(self):
-        """A send failure must not crash the task nor block the notified flag."""
-        patient = Patient.objects.create(
-            patient_id='EXP-002',
-            expires_at=timezone.now() + timezone.timedelta(hours=12),
-        )
-        with mock.patch('django.core.mail.send_mail', side_effect=Exception('smtp down')):
-            check_data_expiry()
-
-        patient.refresh_from_db()
-        self.assertIsNotNone(patient.notification_sent_at)
-
-    def test_expired_exported_patient_is_never_auto_deleted(self):
-        """
-        Regression: this exact combination used to trigger an automatic purge of
-        every recording the patient had, including ones made the day before.
-        """
-        patient = Patient.objects.create(
-            patient_id='EXP-003',
-            expires_at=timezone.now() - timezone.timedelta(days=2),
-            last_exported_at=timezone.now() - timezone.timedelta(days=1),
-        )
-        fresh = AudioFile.objects.create(
-            patient=patient,
-            exercise_id='a_n',
-            phase='POST_OP',
-            storage_key=f'{patient.id}/post_op/a_n.webm',
-        )
-
-        with mock.patch('patients.services.delete_audio_from_s3') as mock_delete:
-            check_data_expiry()
-
-        patient.refresh_from_db()
-        self.assertIsNone(patient.deleted_at, 'expired patient must not be soft-deleted')
-        self.assertTrue(AudioFile.objects.filter(pk=fresh.pk).exists())
-        mock_delete.assert_not_called()
 
 
 class DeletionAuditAttributionTest(TestCase):

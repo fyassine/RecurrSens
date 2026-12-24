@@ -95,3 +95,7 @@ File name: `<patient_id>_export_<date>.zip` for a single requested patient, `neu
 Folders: `<patient_id>/prae_op/`, `prae_op_<n>/` from the second pre-op visit, `post_op_<n>/` (`post_op/` without session); duplicate names get `_2`, `_3`.
 
 Recordings are marked as downloaded only after the server has handed out the whole body. Behind a buffering reverse proxy that means "handed to the proxy".
+
+### No data expiry
+
+Patient data does not expire and is never deleted automatically. `expires_at` is not part of any request or response, and the activity timeline no longer contains `expiry` events.

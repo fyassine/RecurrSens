@@ -258,7 +258,7 @@ Domain logic is centralised in `patients/services.py`:
 | `advance_patient_step()` | State machine enforcing valid workflow transitions; sets timestamps and triggers inference tasks |
 | `check_completeness()` | Validates that all required demographics, diagnosis, and audio files are present |
 | `generate_patient_pdf()` | Produces a PDF with a QR code linking to the patient wizard |
-| `export_patients_zip()` | Generates a ZIP archive containing a CSV summary and all audio files for completed patients |
+| `build_export_zip()` | Writes a ZIP with CSV summaries and the selected audio files into a temporary file |
 | `delete_patient_with_files()`| Deletes S3 objects before cascading the database delete |
 | `generate_presigned_upload_url()`| Creates a pre-signed S3 PUT URL for direct client-to-storage uploads |
 | `generate_presigned_download_url()`| Creates a pre-signed S3 GET URL |

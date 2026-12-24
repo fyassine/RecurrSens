@@ -97,19 +97,6 @@ def log_patient_create(sender, instance: Patient, created: bool, **kwargs):
                 actor=PatientAuditLog.Actor.ADMIN,
                 actor_name='admin',  # actor resolved from request context where possible
             )
-            # Also write the scheduled-expiry system event immediately
-            PatientAuditLog.objects.create(
-                patient=instance,
-                event_type=PatientAuditLog.EventType.EXPIRY,
-                event='Automatische Ablaufmarkierung geplant',
-                detail=(
-                    f'Datensatz zum Löschen vorgemerkt '
-                    f'(Ablauf: {instance.expires_at.strftime("%d.%m.%Y")})'
-                ),
-                files=[],
-                actor=PatientAuditLog.Actor.SYSTEM,
-                actor_name='System',
-            )
     except Exception:
         # Audit log failures must never break the primary save path
         logger.exception('Failed to write create audit log for patient %s', instance.patient_id)

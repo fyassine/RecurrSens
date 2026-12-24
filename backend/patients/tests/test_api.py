@@ -590,10 +590,9 @@ class PatientActivityAPITest(BaseAPITest):
         patient = self.create_test_patient('ACT-001')
         response = self.client.get(f'/api/patients/{patient.id}/activity/')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        # Should include creation and scheduled expiry (synthesised)
         types = [e['type'] for e in response.data]
         self.assertIn('create', types)
-        self.assertIn('expiry', types)
+        self.assertNotIn('expiry', types)
 
     def test_patient_activity_merged_with_legacy_logs(self):
         """If database logs exist, legacy events preceding earliest DB log are merged."""
@@ -622,10 +621,10 @@ class PatientActivityAPITest(BaseAPITest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         types = [e['type'] for e in response.data]
-        # Should include both DB logs (edit) and synthesised legacy logs (create, expiry)
+        # Should include both DB logs (edit) and synthesised legacy logs (create)
         self.assertIn('edit', types)
         self.assertIn('create', types)
-        self.assertIn('expiry', types)
+        self.assertNotIn('expiry', types)
 
     def test_audit_log_created_at_and_patient_id_edit(self):
         """Updating patient_id and created_at writes PatientAuditLog entries."""

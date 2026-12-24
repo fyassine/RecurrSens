@@ -38,17 +38,11 @@ import { formatDate, formatDateTime, NO_RECORDING_DATE } from '../utils';
 import ConfirmDialog from './ConfirmDialog';
 import { useAppData } from '../context/AppDataContext';
 
-const WEEK_MS = 7 * 86400000;
-
 export type DashboardFilter =
   | 'ALL'
   | 'PRE_OP'
   | 'POST_OP'
-  | 'RP'
-  | 'OVERDUE_DELETE'
-  | 'EXPIRES_THIS_WEEK'
-  | 'EXPIRES_NEXT_WEEK'
-  | 'EXPIRES_VALID';
+  | 'RP';
 
 type SortKey = keyof Patient;
 type Order = 'asc' | 'desc';
@@ -94,8 +88,6 @@ export default function PatientList({
   const [order, setOrder] = useState<Order>('desc');
   const [pageIndex, setPageIndex] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(10);
-  const nowMs = Date.now();
-  const warningThresholdMs = nowMs + 86400000;
 
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Patient | null>(null);
@@ -122,23 +114,11 @@ export default function PatientList({
           return p.status === 'POST_OP_STARTED' || p.status === 'POST_OP_DONE';
         case 'RP':
           return p.current_prediction_pre === 'INFECTED' || p.current_prediction_post === 'INFECTED';
-        case 'OVERDUE_DELETE':
-          return !p.deleted_at && new Date(p.expires_at).getTime() <= nowMs;
-        case 'EXPIRES_THIS_WEEK': {
-          const t = new Date(p.expires_at).getTime();
-          return !p.deleted_at && t > nowMs && t <= nowMs + WEEK_MS;
-        }
-        case 'EXPIRES_NEXT_WEEK': {
-          const t = new Date(p.expires_at).getTime();
-          return !p.deleted_at && t > nowMs + WEEK_MS && t <= nowMs + 2 * WEEK_MS;
-        }
-        case 'EXPIRES_VALID':
-          return !p.deleted_at && new Date(p.expires_at).getTime() > nowMs + 2 * WEEK_MS;
         default:
           return true;
       }
     });
-  }, [patients, search, activeFilter, nowMs, showCenter]);
+  }, [patients, search, activeFilter, showCenter]);
 
   const sorted = useMemo(() => {
     return [...filtered].sort((a, b) => {
@@ -333,7 +313,6 @@ export default function PatientList({
                 )}
                 <SortHeader label="Erstellt am" field="created_at" orderBy={orderBy} order={order} onSort={handleSort} />
                 <SortHeader label="Status" field="status" orderBy={orderBy} order={order} onSort={handleSort} />
-                <SortHeader label="Löschdatum" field="expires_at" orderBy={orderBy} order={order} onSort={handleSort} />
                 <SortHeader label="Aufnahmedatum" field="pre_op_date" orderBy={orderBy} order={order} onSort={handleSort} />
                 <SortHeader label="Letzte Aktivität" field="last_activity" orderBy={orderBy} order={order} onSort={handleSort} />
                 <Table.Th style={{ width: 120 }} />
@@ -342,14 +321,6 @@ export default function PatientList({
             <Table.Tbody>
               {paginated.map((p) => {
                 const isRP = p.current_prediction_pre === 'INFECTED' || p.current_prediction_post === 'INFECTED';
-                const expiresAtMs = new Date(p.expires_at).getTime();
-                const isExpired = !p.deleted_at && expiresAtMs <= nowMs;
-                const isExpiringSoon = !isExpired && expiresAtMs <= warningThresholdMs;
-                const expColor = p.deleted_at
-                  ? 'var(--app-success)'
-                  : isExpired || isExpiringSoon
-                    ? 'var(--app-danger)'
-                    : undefined;
                 const isMenuOpen = menuOpenId === p.id;
                 return (
                   <Table.Tr
@@ -390,18 +361,6 @@ export default function PatientList({
                     <Table.Td className="tabular-nums" style={{ whiteSpace: 'nowrap' }}>{formatDate(p.created_at)}</Table.Td>
                     <Table.Td>
                       <PatientStatusCell patient={p} />
-                    </Table.Td>
-                    <Table.Td className="tabular-nums" style={{ whiteSpace: 'nowrap', color: expColor, fontWeight: p.deleted_at || isExpired ? 600 : 400 }}>
-                      {p.deleted_at ? (
-                        <span className="inline-flex items-center gap-1">
-                          Gelöscht <Check size={14} />
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1">
-                          {formatDate(p.expires_at)}
-                          {isExpired && <AlertTriangle size={14} color="var(--app-danger)" />}
-                        </span>
-                      )}
                     </Table.Td>
                     <Table.Td
                       className="tabular-nums"
@@ -536,7 +495,7 @@ export default function PatientList({
               })}
               {paginated.length === 0 && (
                 <Table.Tr>
-                  <Table.Td colSpan={showCenter ? 9 : 8} align="center" py="lg">
+                  <Table.Td colSpan={showCenter ? 8 : 7} align="center" py="lg">
                     <Text size="sm" c="dimmed">
                       {search
                         ? `Kein Patient zu „${search}" gefunden.`
@@ -671,6 +630,9 @@ function PatientStatusCell({ patient }: { patient: Patient }) {
     <span className="inline-flex items-center gap-2">
       {badge}
       {showLock && <Lock size={12} color="var(--app-warning)" aria-label="Gesperrt" />}
+      {patient.deleted_at && (
+        <span className="text-xs font-semibold text-[var(--app-danger)]">Gelöscht</span>
+      )}
     </span>
   );
 }
