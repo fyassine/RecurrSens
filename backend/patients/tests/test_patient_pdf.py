@@ -15,6 +15,7 @@ from django.contrib.auth.models import User
 from django.test import TestCase
 from PIL import Image
 from rest_framework.test import APIClient
+from weasyprint.logger import LOGGER
 
 from patients import services
 from patients.models import Center, Patient
@@ -85,8 +86,12 @@ class PatientPdfTest(TestCase):
         self.assertIn('src="data:image/svg+xml;base64,', html)
 
     def test_real_render(self):
-        with self.assertNoLogs('weasyprint', level='WARNING'):
+        # A missing font or image is only logged. The CI runner lacks HarfBuzz-Subset
+        # (the Docker image has it); WeasyPrint then falls back to fontTools.
+        with patch.object(LOGGER, 'warning') as warning, patch.object(LOGGER, 'error') as error:
             pdf = services.generate_patient_pdf(self.patient)
+        logged = [str(call.args[0]) for call in warning.call_args_list + error.call_args_list]
+        self.assertEqual([msg for msg in logged if 'HarfBuzz-Subset' not in msg], [])
         self.assertTrue(pdf.startswith(b'%PDF'))
 
     def test_real_render_is_one_tagged_page_with_bundled_fonts(self):
