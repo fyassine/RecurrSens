@@ -131,7 +131,8 @@ function InfoRow({
 function AccountSection({ info }: { info: AccountInfo }) {
   const fullName = [info.first_name, info.last_name].filter(Boolean).join(' ');
   const initial = info.username.slice(0, 1).toUpperCase();
-  const roleLabel = info.role === 'SUPER_ADMIN' ? 'Super Admin' : 'Zentrum-Benutzer';
+  const roleLabel =
+    info.role === 'SUPER_ADMIN' ? 'Super Admin' : info.role === 'CENTER_USER' ? 'Zentrum-Benutzer' : 'Keine Rolle';
   const zentrum = info.center_name ?? (info.role === 'SUPER_ADMIN' ? 'Alle Zentren' : '—');
 
   return (

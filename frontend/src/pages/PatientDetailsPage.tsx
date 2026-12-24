@@ -29,7 +29,8 @@ import {
   updatePatient,
   updateSessionVisitDate,
   advancePatient,
-  uploadAudio,
+  uploadAudioAsStaff,
+  getApiError,
   getExercises,
   advancePublicPatient,
   exportPatients,
@@ -49,6 +50,7 @@ import type { Exercise, AudioFile as AudioFileType } from '../types';
 import PatientHistorySidebar from '../components/PatientHistorySidebar';
 import { AiResultPanel, LegacyAiResults } from '../components/AiResultPanel';
 import { useAppData } from '../context/AppDataContext';
+import NoRoleAlert from '../components/NoRoleAlert';
 
 export default function PatientDetailsPage() {
   const { token } = useParams<{ token: string }>();
@@ -56,6 +58,7 @@ export default function PatientDetailsPage() {
   const [patient, setPatient] = useState<PatientDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const { userRole, roleStatus } = useAppData();
 
   const fetchPatient = useCallback(async () => {
     if (!token) return;
@@ -74,6 +77,14 @@ export default function PatientDetailsPage() {
   }, [fetchPatient]);
 
   const postOpSections = useMemo(() => (patient ? buildPostOpSections(patient) : []), [patient]);
+
+  if (roleStatus === 'loaded' && !userRole) {
+    return (
+      <div className="p-4">
+        <NoRoleAlert />
+      </div>
+    );
+  }
 
   if (loading) {
     return (
@@ -162,6 +173,7 @@ function PatientHeader({
 }) {
   const { userRole } = useAppData();
   const showCenter = userRole === 'SUPER_ADMIN';
+  const canEdit = userRole === 'SUPER_ADMIN';
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -272,7 +284,7 @@ function PatientHeader({
               <Button size="xs" variant="default" onClick={resetEdit}>Abbrechen</Button>
               <Button size="xs" onClick={handleSave} loading={saving}>Speichern</Button>
             </>
-          ) : (
+          ) : canEdit && (
             <Button size="xs" variant="default" leftSection={<Pencil size={14} />} onClick={() => setEditing(true)}>
               Bearbeiten
             </Button>
@@ -569,6 +581,7 @@ function AudioSection({
         defaultPhase={phase}
         onClose={() => setBulkOpen(false)}
         onDone={handleDone}
+        onPartlyDone={onUploaded}
       />
     </section>
   );
@@ -605,7 +618,7 @@ function buildPostOpSections(patient: PatientDetail): AudioSectionData[] {
 
   if (!sessionOne) {
     sections.push({
-      key: 'post-op-virtual',
+      key: 'post-op-1',
       title: 'Post-OP 1 Aufnahmen',
       audioFiles: patient.audio_files_post.filter((f) => f.session === null),
       date: patient.post_op_date,
@@ -623,7 +636,8 @@ function buildPostOpSections(patient: PatientDetail): AudioSectionData[] {
       ? patient.audio_files_post.filter((f) => f.session === null)
       : [];
     sections.push({
-      key: session.id,
+      // Visit 1 keeps its key when its row is created mid-upload, so the open dialog survives.
+      key: session.session_number === 1 ? 'post-op-1' : session.id,
       title: `Post-OP ${session.session_number} Aufnahmen`,
       audioFiles: [...ownFiles, ...legacyFiles],
       date: session.session_number === 1 ? patient.post_op_date : session.visit_date,
@@ -646,6 +660,7 @@ function BulkReassignDialog({
   defaultPhase,
   onClose,
   onDone,
+  onPartlyDone,
 }: {
   open: boolean;
   fileIds: string[];
@@ -654,6 +669,8 @@ function BulkReassignDialog({
   defaultPhase: 'PRE_OP' | 'POST_OP';
   onClose: () => void;
   onDone: () => void;
+  /** Some files moved before a failure: reload the lists, keep the dialog open. */
+  onPartlyDone: () => void;
 }) {
   const [selectedPhase, setSelectedPhase] = useState<'PRE_OP' | 'POST_OP'>(
     defaultPhase === 'PRE_OP' ? 'POST_OP' : 'PRE_OP',
@@ -712,12 +729,14 @@ function BulkReassignDialog({
         done += 1;
       }
       onDone();
-    } catch {
-      setError(
+    } catch (err) {
+      const message =
         done > 0
           ? `Zuordnung teilweise fehlgeschlagen (${done} von ${fileIds.length} übernommen). Bitte prüfen Sie die Zuordnung.`
-          : 'Zuordnung konnte nicht gespeichert werden.',
-      );
+          : 'Zuordnung konnte nicht gespeichert werden.';
+      const serverText = getApiError(err);
+      setError(serverText ? `${message} ${serverText}` : message);
+      if (done > 0) onPartlyDone();
     } finally {
       setSaving(false);
     }
@@ -811,15 +830,26 @@ function ManualUpload({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [pendingConflicts, setPendingConflicts] = useState<Exercise[]>([]);
   const confirmedRef = useRef(false);
+  const { userRole } = useAppData();
+  // Only super admins may replace a recording; for everyone else a filled slot is closed.
+  const canReplace = userRole === 'SUPER_ADMIN';
+  const filledIds = new Set(
+    existingFiles
+      .filter((f) => !sessionId || f.session == null || f.session === sessionId)
+      .map((f) => f.exercise_id),
+  );
+  const isBlocked = (exerciseId: string) => !canReplace && filledIds.has(exerciseId);
 
   const handleOpen = async () => {
     setOpen(true);
+    setError('');
     const ex = await getExercises();
     setExercises(ex);
   };
 
   const handleUpload = async () => {
-    const selected = Object.values(files);
+    const queue = exercises.filter((ex) => files[ex.exercise_id] && !isBlocked(ex.exercise_id));
+    const selected = queue.map((ex) => files[ex.exercise_id]);
     if (selected.length === 0) {
       setError('Bitte mindestens eine Datei auswählen.');
       return;
@@ -830,7 +860,7 @@ function ManualUpload({
       return;
     }
 
-    if (!confirmedRef.current) {
+    if (canReplace && !confirmedRef.current) {
       const conflicts = exercises.filter(
         (ex) => files[ex.exercise_id] && existingFiles.some((f) => f.exercise_id === ex.exercise_id),
       );
@@ -844,6 +874,7 @@ function ManualUpload({
 
     setError('');
     setUploading(true);
+    let done = 0;
     try {
       if (phase === 'POST_OP' && patientStatus === 'PRE_OP_DONE' && isActiveSession) {
         await advancePatient(patientId);
@@ -852,10 +883,11 @@ function ManualUpload({
       if (adminDeviceInfo.microphone) {
         adminDeviceInfo.microphone.label = 'Manuell hochgeladen (Admin)';
       }
-      for (const exercise of exercises) {
-        const file = files[exercise.exercise_id];
-        if (!file) continue;
-        await uploadAudio(patientId, file, exercise.exercise_id, sessionId, adminDeviceInfo);
+      for (const { exercise_id } of queue) {
+        await uploadAudioAsStaff(patientId, files[exercise_id], exercise_id, sessionId, adminDeviceInfo);
+        done += 1;
+        // Uploaded files leave the selection, so a retry only sends the rest.
+        setFiles((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => id !== exercise_id)));
       }
       const shouldAdvance = isActiveSession && (
         (phase === 'PRE_OP' && patientStatus === 'CONSENT_GIVEN') ||
@@ -864,11 +896,19 @@ function ManualUpload({
       if (shouldAdvance) {
         await advancePublicPatient(patientId);
       }
+      setFiles({});
       setOpen(false);
       onDone();
-    } catch {
-      setError('Hochladen fehlgeschlagen.');
+    } catch (err) {
+      let message = getApiError(err) ?? 'Hochladen fehlgeschlagen.';
+      if (done === queue.length) {
+        message += ' Alle Dateien wurden hochgeladen, der Besuch konnte aber nicht abgeschlossen werden.';
+      } else if (done > 0) {
+        message += ` ${done} von ${queue.length} Dateien wurden bereits hochgeladen und werden jetzt angezeigt.`;
+      }
+      setError(message);
       confirmedRef.current = false;
+      onDone();
     } finally {
       setUploading(false);
     }
@@ -930,18 +970,22 @@ function ManualUpload({
                       <Button
                         component="label"
                         size="xs"
+                        disabled={isBlocked(ex.exercise_id)}
                         variant={files[ex.exercise_id] ? 'filled' : 'outline'}
                         color={files[ex.exercise_id] ? 'green' : 'brand'}
                         leftSection={<Upload size={10} />}
                         fullWidth
                       >
                         <Text size="xs" lineClamp={1}>
-                          {files[ex.exercise_id] ? files[ex.exercise_id].name : 'Auswählen'}
+                          {isBlocked(ex.exercise_id)
+                            ? 'Bereits vorhanden'
+                            : (files[ex.exercise_id]?.name ?? 'Auswählen')}
                         </Text>
                         <input
                           type="file"
                           accept={AUDIO_ACCEPT_ATTR}
                           hidden
+                          disabled={isBlocked(ex.exercise_id)}
                           onChange={(e) => {
                             const f = e.target.files?.[0];
                             if (f) setFiles((prev) => ({ ...prev, [ex.exercise_id]: f }));

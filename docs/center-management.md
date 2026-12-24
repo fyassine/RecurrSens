@@ -6,12 +6,17 @@ This guide explains how to create clinical centers (Zentren), create center-scop
 
 ## Role overview
 
-| Role | Can see | Create patients | Advance status | Delete patients | Export / Download |
-|---|---|---|---|---|---|
-| **SUPER_ADMIN** | All patients across all centers | ✅ | ✅ | ✅ | ✅ |
-| **CENTER_USER** | Only their own center's patients | ✅ | ✅ | ❌ | ❌ |
+| Role | Can see | Create patients | Advance status / sessions | Edit patient data | Replace a recording | Delete patients | Export / Download | Django Admin |
+|---|---|---|---|---|---|---|---|---|
+| **SUPER_ADMIN** | All patients across all centers | ✅ (chooses the center) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (needs *staff*) |
+| **CENTER_USER** | Only their own center's patients | ✅ (own center) | ✅ | Prä-OP and Post-OP date only | ❌ | ❌ | ❌ | ❌ |
+| no profile | Nothing | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 
-Users without a `UserProfile` row are treated as `SUPER_ADMIN` (backward-compatible with the existing superuser account).
+- **Every user needs a `UserProfile`.** Without one they can log in but get no data (`403`). Exception: Django superusers are always SUPER_ADMIN, whatever their profile says.
+- A new profile defaults to `CENTER_USER`, which requires a center.
+- Migration `0018` gave every user who existed without a profile a `SUPER_ADMIN` profile, i.e. the access they had before.
+- Django Admin is not limited by center, so only SUPER_ADMINs with *staff status* can enter it, regardless of Django permissions.
+- CENTER_USERs can fill empty recording slots but not overwrite a recording. Patients can re-record through their link as before.
 
 ---
 
@@ -48,7 +53,7 @@ Migration `0017` sets the code `MRI` on the center named exactly `MRI`; all othe
 
 1. Go to **Authentifizierung und Autorisierung → Benutzer → Benutzer hinzufügen**
 2. Set a **username** and **password**, then click **Speichern und weiterbearbeiten**
-3. On the detail page you can leave all permission checkboxes empty — permissions are controlled by the `UserProfile`, not by Django's built-in system
+3. On the detail page you can leave all permission checkboxes empty — access is controlled by the `UserProfile` (Step 4), not by Django's built-in system. Until the profile exists the user sees nothing
 
 ---
 
@@ -60,7 +65,7 @@ Migration `0017` sets the code `MRI` on the center named exactly `MRI`; all othe
 4. Set **Zentrum** to the center you created in Step 2
 5. Click **Speichern**
 
-> A SUPER_ADMIN does not need a `UserProfile`. If you want to create an additional super admin, create a `UserProfile` with role `SUPER_ADMIN` and leave the center blank.
+> For an additional super admin, create a `UserProfile` with role `SUPER_ADMIN` and leave the center blank. Tick *staff status* on the user if they should use Django Admin.
 
 ---
 

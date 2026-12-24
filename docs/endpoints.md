@@ -54,3 +54,22 @@ Rules for `POST /api/patients/`:
 - CENTER_USER of a center with a code must leave `patient_id` blank (`400` otherwise).
 - A manual ID (also when renaming through `PATCH`) must not start with another center's `CODE_`.
 - A taken ID always returns the same message, whichever center holds it: `Diese Patienten-ID ist nicht verfügbar. Bitte wählen Sie eine andere.`
+
+### Roles and permissions
+
+`role` is `SUPER_ADMIN`, `CENTER_USER` or `null` (in the token, `/api/me/` and `/api/me/account/`).
+
+- A user with role `null` gets `403` (`{"detail": …}`) on every dashboard endpoint except the two `/me` routes.
+- Non-super-admins only reach their own center; other centers' records answer `404`.
+- `PATCH`/`PUT /api/patients/{id}/` by a non-super-admin accepts only `pre_op_date` and `post_op_date`; any other field: `403` and nothing changes.
+
+### Recording uploads and reassignment
+
+A slot is (patient, phase, session, exercise). A request with a JWT counts as staff, without one as the patient link, so **dashboard uploads must send the JWT**.
+
+| Request | Response on conflict |
+|---|---|
+| `POST /api/p/{token}/audio/upload/`, `…/presign/`, `…/confirm/` by staff below SUPER_ADMIN onto a filled slot | `409` `{"error": "Für diese Übung existiert bereits eine Aufnahme. Nur Super-Admins dürfen Aufnahmen ersetzen."}` |
+| `PATCH /api/audio/{id}/reassign/` onto a filled slot (any role) | `409` `{"error": "Im Ziel existiert bereits eine Aufnahme für diese Übung."}` |
+
+A malformed or unknown `session_id` / `session` answers `400`.

@@ -12,12 +12,12 @@ import {
 } from '@mantine/core';
 import { useForm } from '@mantine/form';
 import { motion } from 'motion/react';
-import { getMe, getUserRole, login } from '../api/client';
+import { getMe, login } from '../api/client';
 import { useAppData } from '../context/AppDataContext';
 
 export default function LoginPage() {
   const navigate = useNavigate();
-  const { setUserRole, setCenterName, setCenterCode } = useAppData();
+  const { setUserRole, setRoleStatus, setCenterName, setCenterCode } = useAppData();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -37,10 +37,12 @@ export default function LoginPage() {
       try {
         const me = await getMe();
         setUserRole(me.role);
+        setRoleStatus('loaded');
         setCenterName(me.center_name);
         setCenterCode(me.center_code);
       } catch {
-        setUserRole(getUserRole());
+        setUserRole(null);
+        setRoleStatus('error');
         setCenterName(null);
         setCenterCode(null);
       }

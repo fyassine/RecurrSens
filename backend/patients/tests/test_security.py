@@ -290,11 +290,16 @@ class AudioUploadCenterScopeTest(_TwoCentersMixin, TestCase):
                 fn.assert_not_called()
 
     def test_own_center_super_admin_and_link_succeed(self):
-        for username in ('user_a', 'boss', None):
+        # A center user fills the empty slot once; only the others may replace it.
+        for username, expected in (
+            ('user_a', [201, 409, 409]),
+            ('boss', [201, 200, 201]),
+            (None, [201, 200, 201]),
+        ):
             self._auth(username)
             codes = [resp.status_code for resp in self._requests()]
             with self.subTest(username=username):
-                self.assertEqual(codes, [201, 200, 201])
+                self.assertEqual(codes, expected)
 
     def test_presign_uses_active_session_folder(self):
         for number in (1, 2):

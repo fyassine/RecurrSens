@@ -31,9 +31,11 @@ Endpoint summary:
 
 import logging
 import re
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import generics, status, viewsets
@@ -61,11 +63,14 @@ from .models import (
     RecordingSession,
 )
 from .permissions import (
+    SUPER_ADMIN,
+    HasDashboardRole,
     IsAdminOrPatientToken,
     IsPatientTokenValid,
     IsSuperAdmin,
     _get_center,
     _get_role,
+    scope_to_center,
 )
 from .serializers import (
     CenterSerializer,
@@ -90,38 +95,45 @@ logger = logging.getLogger(__name__)
 def _audio_for_user(user, file_id):
     """Return the AudioFile if *user* may access it, else None.
 
-    SUPER_ADMIN may access every file; a CENTER_USER is restricted to files
+    SUPER_ADMIN may access every file; anyone else is restricted to files
     belonging to patients in their own center. Returning None lets callers
     respond with 404 without leaking whether the file exists in another center.
     """
     qs = AudioFile.objects.select_related('patient')
-    if _get_role(user) == 'CENTER_USER':
-        center = _get_center(user)
-        if center is None:
-            return None
-        qs = qs.filter(patient__center=center)
-    try:
-        return qs.get(id=file_id)
-    except AudioFile.DoesNotExist:
-        return None
+    return scope_to_center(qs, user, field='patient__center').filter(id=file_id).first()
 
 
 def _patient_for_upload(user, token):
     """Return the Patient if *user* may upload audio for it, else None.
 
-    Anonymous callers (patient link) and SUPER_ADMIN may reach every patient; a
-    CENTER_USER is restricted to patients in their own center.
+    Anonymous callers (patient link) and SUPER_ADMIN may reach every patient; other
+    logged-in users are restricted to patients in their own center.
     """
     qs = Patient.objects.all()
-    if user.is_authenticated and _get_role(user) == 'CENTER_USER':
-        center = _get_center(user)
-        if center is None:
-            return None
-        qs = qs.filter(center=center)
+    if user.is_authenticated:
+        qs = scope_to_center(qs, user)
+    return qs.filter(id=token).first()
+
+
+def _may_not_replace(user) -> bool:
+    """Staff below SUPER_ADMIN may only fill empty slots; the patient link may re-record."""
+    return user.is_authenticated and _get_role(user) != SUPER_ADMIN
+
+
+def _staff_username(user) -> str | None:
+    return user.get_username() if user.is_authenticated else None
+
+
+def _find_session(session_id, **filters):
+    """RecordingSession by a client-supplied id; None if unknown or malformed."""
     try:
-        return qs.get(id=token)
-    except Patient.DoesNotExist:
+        return RecordingSession.objects.filter(id=session_id, **filters).first()
+    except (ValidationError, ValueError, TypeError):
         return None
+
+
+def _recording_conflict(message):
+    return Response({'error': message}, status=status.HTTP_409_CONFLICT)
 
 
 def _audio_storage_key(patient_id, phase, session, exercise_id, extension):
@@ -164,7 +176,7 @@ class PatientViewSet(viewsets.ModelViewSet):
     Requires JWT authentication.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [HasDashboardRole]
     pagination_class = None
     lookup_field = 'pk'
 
@@ -176,15 +188,22 @@ class PatientViewSet(viewsets.ModelViewSet):
             # List only: `advance` creates sessions, which a prefetch would hide
             # from its response.
             qs = qs.prefetch_related('sessions')
-        if _get_role(self.request.user) == 'CENTER_USER':
-            center = _get_center(self.request.user)
-            if center is None:
-                return Patient.objects.none()
-            return qs.filter(center=center)
-        return qs
+        return scope_to_center(qs, self.request.user)
+
+    def update(self, request, *args, **kwargs):
+        # Also serves PATCH. Below SUPER_ADMIN only the operation dates are editable.
+        if _get_role(request.user) != SUPER_ADMIN:
+            self.get_object()  # 404 for other centers before anything else
+            data = request.data
+            if isinstance(data, Mapping) and set(data) - {'pre_op_date', 'post_op_date'}:
+                return Response(
+                    {'detail': 'Sie dürfen nur das Prä-OP- und Post-OP-Datum ändern.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+        return super().update(request, *args, **kwargs)
 
     def destroy(self, request, *args, **kwargs):
-        if _get_role(request.user) != 'SUPER_ADMIN':
+        if _get_role(request.user) != SUPER_ADMIN:
             return Response(
                 {'error': 'Nur Super-Admins dürfen Patienten löschen.'},
                 status=status.HTTP_403_FORBIDDEN,
@@ -280,9 +299,8 @@ class PatientViewSet(viewsets.ModelViewSet):
     def update_session(self, request, pk=None, session_id=None):
         """Update a recording session's visit date (admin only)."""
         patient = self.get_object()
-        try:
-            session = patient.sessions.get(pk=session_id)
-        except RecordingSession.DoesNotExist:
+        session = _find_session(session_id, patient=patient)
+        if session is None:
             return Response({'error': 'Sitzung nicht gefunden.'}, status=status.HTTP_404_NOT_FOUND)
 
         serializer = RecordingSessionVisitDateSerializer(session, data=request.data, partial=True)
@@ -754,15 +772,20 @@ class AudioUploadView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        with transaction.atomic(), signals.staff_actor(_staff_username(request.user)):
+            patient = services.lock_patient(patient.pk)
+            return self._store(request, token, patient, file, exercise_id, extension, content_type)
+
+    def _store(self, request, token, patient, file, exercise_id, extension, content_type):
+        """Write the recording into its slot. Runs under the patient's row lock."""
         session_id = request.data.get('session_id')
 
         if session_id:
             # Admin uploading into a specific recording session (e.g. a
             # particular follow-up card) — derive phase from the session
             # itself rather than the patient's overall status.
-            try:
-                session = RecordingSession.objects.get(id=session_id, patient=patient)
-            except RecordingSession.DoesNotExist:
+            session = _find_session(session_id, patient=patient)
+            if session is None:
                 return Response(
                     {'error': 'Sitzung nicht gefunden.'},
                     status=status.HTTP_400_BAD_REQUEST,
@@ -780,6 +803,11 @@ class AudioUploadView(APIView):
 
         key = _audio_storage_key(token, phase, session, exercise_id, extension)
 
+        if _may_not_replace(request.user) and services.recording_exists(
+            patient, phase, session, exercise_id, key
+        ):
+            return _recording_conflict(services.RECORDING_EXISTS_MESSAGE)
+
         # Upload to S3
         try:
             file_data = file.read()
@@ -790,15 +818,6 @@ class AudioUploadView(APIView):
                 {'error': 'Datei-Upload fehlgeschlagen.'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
-
-        # Replace any existing record for this exercise/phase/session before creating the new one.
-        with signals.deletion_reason('rerecord'):
-            AudioFile.objects.filter(
-                patient=patient,
-                exercise_id=exercise_id,
-                phase=phase,
-                session=session,
-            ).delete()
 
         device_info_raw = request.data.get('device_info')
         ua_header = request.META.get('HTTP_USER_AGENT', '')
@@ -811,21 +830,32 @@ class AudioUploadView(APIView):
             # The kept recording is itself an attempt, so never below 1.
             attempt_fields['attempt_count'] = max(1, attempt_count)
 
-        # Create DB record
+        reason = 'staff_replace' if request.user.is_authenticated else 'rerecord'
         try:
-            audio_file = AudioFile.objects.create(
-                patient=patient,
-                session=session,
-                exercise_id=exercise_id,
-                phase=phase,
-                storage_key=key,
-                device_info=device_info,
-                **attempt_fields,
-            )
+            # Savepoint, so a failed insert also keeps the replaced record and
+            # leaves the surrounding transaction usable for the cleanup.
+            with transaction.atomic():
+                # Replace any existing record for this exercise/phase/session.
+                with signals.deletion_reason(reason):
+                    AudioFile.objects.filter(
+                        patient=patient,
+                        exercise_id=exercise_id,
+                        phase=phase,
+                        session=session,
+                    ).delete()
+                audio_file = AudioFile.objects.create(
+                    patient=patient,
+                    session=session,
+                    exercise_id=exercise_id,
+                    phase=phase,
+                    storage_key=key,
+                    device_info=device_info,
+                    **attempt_fields,
+                )
         except Exception as e:
             # Cleanup S3 if DB save fails
             logger.error(f'DB save failed for {key}, cleaning up S3: {e}')
-            services.delete_audio_from_s3(key)
+            services.delete_unreferenced_audio(key)
             return Response(
                 {'error': 'Datenbank-Fehler bei Datei-Upload.'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -844,6 +874,8 @@ class AudioPresignView(APIView):
     the upload endpoint to create the DB record.
     """
 
+    # JWT only, like the upload: an admin-site session must not count as staff.
+    authentication_classes = [JWTAuthentication]
     permission_classes = [IsAdminOrPatientToken]
     throttle_scope = 'audio_upload'
 
@@ -886,6 +918,12 @@ class AudioPresignView(APIView):
             )
         key = _audio_storage_key(token, phase, session, exercise_id, extension)
 
+        # The URL lets the client write to S3, so refuse before handing it out.
+        if _may_not_replace(request.user) and services.recording_exists(
+            patient, phase, session, exercise_id, key
+        ):
+            return _recording_conflict(services.RECORDING_EXISTS_MESSAGE)
+
         try:
             upload_url = services.generate_presigned_upload_url(key, content_type)
         except Exception as e:
@@ -911,6 +949,7 @@ class AudioPresignConfirmView(APIView):
     has successfully uploaded the file directly to S3.
     """
 
+    authentication_classes = [JWTAuthentication]
     permission_classes = [IsAdminOrPatientToken]
 
     def post(self, request, token):
@@ -954,38 +993,46 @@ class AudioPresignConfirmView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        session = None
-        if session_number is not None:
-            session = RecordingSession.objects.filter(
-                patient=patient, phase=phase, session_number=session_number
-            ).first()
-            if session is None:
-                return Response(
-                    {'error': 'Sitzung nicht gefunden.'},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-        # Verify the client actually uploaded the object before creating the DB
-        # record. Without this, a client could confirm phantom files that break
-        # export and completeness checks.
-        if not services.audio_object_exists(storage_key):
-            return Response(
-                {'error': 'Datei wurde nicht in S3 gefunden.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
         device_info_raw = request.data.get('device_info')
         ua_header = request.META.get('HTTP_USER_AGENT', '')
         device_info = services.enrich_device_info(device_info_raw, ua_header)
 
-        audio_file = AudioFile.objects.create(
-            patient=patient,
-            session=session,
-            exercise_id=exercise_id,
-            phase=phase,
-            storage_key=storage_key,
-            device_info=device_info,
-        )
+        with transaction.atomic(), signals.staff_actor(_staff_username(request.user)):
+            patient = services.lock_patient(patient.pk)
+
+            session = None
+            if session_number is not None:
+                session = RecordingSession.objects.filter(
+                    patient=patient, phase=phase, session_number=session_number
+                ).first()
+                if session is None:
+                    return Response(
+                        {'error': 'Sitzung nicht gefunden.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+            if _may_not_replace(request.user) and services.recording_exists(
+                patient, phase, session, exercise_id, storage_key
+            ):
+                return _recording_conflict(services.RECORDING_EXISTS_MESSAGE)
+
+            # Verify the client actually uploaded the object before creating the DB
+            # record. Without this, a client could confirm phantom files that break
+            # export and completeness checks.
+            if not services.audio_object_exists(storage_key):
+                return Response(
+                    {'error': 'Datei wurde nicht in S3 gefunden.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            audio_file = AudioFile.objects.create(
+                patient=patient,
+                session=session,
+                exercise_id=exercise_id,
+                phase=phase,
+                storage_key=storage_key,
+                device_info=device_info,
+            )
 
         return Response(
             {'id': str(audio_file.id), 'storage_key': storage_key},
@@ -1010,7 +1057,7 @@ class AudioFileReassignView(APIView):
     streaming always resolve to the correct file location.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [HasDashboardRole]
 
     def patch(self, request, file_id):
         audio_file = _audio_for_user(request.user, file_id)
@@ -1029,15 +1076,25 @@ class AudioFileReassignView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        with transaction.atomic():
+            services.lock_patient(audio_file.patient_id)
+            # Re-read under the lock: a concurrent upload may have replaced it.
+            audio_file = _audio_for_user(request.user, file_id)
+            if audio_file is None:
+                return Response(
+                    {'error': 'Datei nicht gefunden.'},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            return self._move(audio_file, new_phase, new_session_id)
+
+    def _move(self, audio_file, new_phase, new_session_id):
+        """Move the recording to its new slot. Runs under the patient's row lock."""
         # Validate the session belongs to this patient and matches the phase
         if new_session_id:
-            try:
-                new_session = RecordingSession.objects.get(
-                    id=new_session_id,
-                    patient=audio_file.patient,
-                    phase=new_phase,
-                )
-            except RecordingSession.DoesNotExist:
+            new_session = _find_session(
+                new_session_id, patient=audio_file.patient, phase=new_phase
+            )
+            if new_session is None:
                 return Response(
                     {'error': 'Sitzung nicht gefunden oder gehört nicht zu diesem Patienten.'},
                     status=status.HTTP_400_BAD_REQUEST,
@@ -1060,6 +1117,22 @@ class AudioFileReassignView(APIView):
         new_key = _audio_storage_key(
             audio_file.patient.id, new_phase, new_session, audio_file.exercise_id, ext
         )
+
+        # Never move onto another recording, neither its slot nor its S3 object.
+        moving = (
+            new_phase != audio_file.phase
+            or (new_session.pk if new_session else None) != audio_file.session_id
+            or new_key != old_key
+        )
+        if moving and services.recording_exists(
+            audio_file.patient,
+            new_phase,
+            new_session,
+            audio_file.exercise_id,
+            new_key,
+            exclude_pk=audio_file.pk,
+        ):
+            return _recording_conflict(services.TARGET_OCCUPIED_MESSAGE)
 
         # Move the S3 object when the key changes
         if new_key != old_key:
@@ -1096,7 +1169,7 @@ class AudioStreamUrlView(APIView):
     Authorization header) can play the file without exposing it publicly.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [HasDashboardRole]
 
     def get(self, request, file_id):
         audio_file = _audio_for_user(request.user, file_id)
@@ -1164,7 +1237,7 @@ class AudioStreamView(APIView):
 class AudioDownloadUrlView(APIView):
     """Get a pre-signed download URL for an audio file."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [HasDashboardRole]
 
     def get(self, request, file_id):
         audio_file = _audio_for_user(request.user, file_id)

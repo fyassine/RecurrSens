@@ -7,6 +7,7 @@ import PatientList, { type DashboardFilter } from '../components/PatientList';
 import AblaufdatenPanel from '../components/AblaufdatenPanel';
 import CreatePatientDialog from '../components/CreatePatientDialog';
 import { useAppData } from '../context/AppDataContext';
+import NoRoleAlert from '../components/NoRoleAlert';
 
 const FILTER_LABELS: Record<DashboardFilter, string> = {
   ALL: 'Alle Patienten',
@@ -72,7 +73,7 @@ function SummarySegment({
 }
 
 export default function DashboardPage() {
-  const { setNotificationCount, setPatients: setGlobalPatients } = useAppData();
+  const { userRole, roleStatus, setNotificationCount, setPatients: setGlobalPatients } = useAppData();
   const [patients, setPatients] = useState<Patient[]>([]);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState('');
@@ -151,6 +152,17 @@ export default function DashboardPage() {
     setNotificationCount(todayNotifications);
   }, [todayNotifications, setNotificationCount]);
 
+  if (roleStatus === 'loaded' && !userRole) {
+    return (
+      <div>
+        <Title order={3} fz={20} fw={600} mb="md">
+          Patienten
+        </Title>
+        <NoRoleAlert />
+      </div>
+    );
+  }
+
   return (
     <div>
       {/* Page header */}
@@ -158,8 +170,14 @@ export default function DashboardPage() {
         <Title order={3} fz={20} fw={600}>
           Patienten
         </Title>
-        <CreatePatientDialog onCreated={fetchPatients} buttonSize="sm" />
+        {userRole && <CreatePatientDialog onCreated={fetchPatients} buttonSize="sm" />}
       </div>
+
+      {roleStatus === 'error' && (
+        <Alert color="red" mb="md">
+          Ihre Benutzerrolle konnte nicht geladen werden. Bitte laden Sie die Seite neu.
+        </Alert>
+      )}
 
       {fetchError && (
         <Alert color="red" mb="md" withCloseButton onClose={() => setFetchError('')}>

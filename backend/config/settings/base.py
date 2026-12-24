@@ -19,7 +19,7 @@ ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='*', cast=Csv())
 
 # Application definition
 INSTALLED_APPS = [
-    'django.contrib.admin',
+    'config.apps.RecurrsensAdminConfig',  # django.contrib.admin, super admins only
     'django.contrib.auth',
     'django.contrib.contenttypes',
     'django.contrib.sessions',
