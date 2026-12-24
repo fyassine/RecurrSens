@@ -5,6 +5,7 @@ All dates are calendar days in Europe/Berlin (TIME_ZONE). Functions that write e
 the caller to hold the patient's row lock (services.lock_patient) in a transaction.
 """
 
+import re
 from datetime import date, timedelta
 
 from django.utils import timezone
@@ -149,6 +150,51 @@ def feedback_due(patient, sessions=None) -> bool:
     return any(s.visit_type == VisitType.POD_7 and s.completed_at for s in sessions) and not any(
         f.phase == POST_OP for f in patient.feedback_entries.all()
     )
+
+
+def timeline_entries(center) -> list:
+    """Open, planned post-op visits of one center (None: patients without a center)."""
+    visits = (
+        RecordingSession.objects.filter(
+            phase=POST_OP,
+            completed_at__isnull=True,
+            skipped_at__isnull=True,
+            planned_date__isnull=False,
+            patient__deleted_at__isnull=True,
+            patient__center=center,
+        )
+        .select_related('patient')
+        .prefetch_related('patient__sessions')
+        .order_by('planned_date', 'patient__patient_id', 'session_number')
+    )
+    number = re.compile(rf'{re.escape(center.code)}_([0-9]+)') if center and center.code else None
+    today = timezone.localdate()
+    labels: dict = {}
+    entries = []
+    for visit in visits:
+        patient = visit.patient
+        if visit.pk not in labels:
+            labels.update(visit_labels(patient.sessions.all()))
+        match = number.fullmatch(patient.patient_id) if number else None
+        entries.append(
+            {
+                'session_id': str(visit.pk),
+                'patient': str(patient.pk),
+                'patient_id': patient.patient_id,
+                'patient_number': match[1] if match else None,
+                'visit_type': visit.visit_type,
+                'label': labels[visit.pk],
+                'planned_date': visit.planned_date.isoformat(),
+                'window_start': _iso(visit.window_start),
+                'window_end': _iso(visit.window_end),
+                'state': staff_state(visit, today),
+            }
+        )
+    return entries
+
+
+def _iso(day):
+    return day.isoformat() if day else None
 
 
 # =============================================================================

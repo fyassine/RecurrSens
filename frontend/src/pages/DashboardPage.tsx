@@ -7,6 +7,7 @@ import { runExport } from '../utils/runExport';
 import type { Patient } from '../types';
 import PatientList, { type DashboardFilter } from '../components/PatientList';
 import CreatePatientDialog from '../components/CreatePatientDialog';
+import VisitTimeline from '../components/VisitTimeline';
 import { useAppData } from '../context/AppDataContext';
 import NoRoleAlert from '../components/NoRoleAlert';
 
@@ -116,6 +117,12 @@ export default function DashboardPage() {
     fetchPatients();
   }, [fetchPatients]);
 
+  const [timelineVersion, setTimelineVersion] = useState(0);
+  const handleChanged = useCallback(() => {
+    fetchPatients();
+    setTimelineVersion((v) => v + 1);
+  }, [fetchPatients]);
+
   const handleCardClick = (filter: DashboardFilter) => {
     setActiveFilter((prev) => (prev === filter ? null : filter));
   };
@@ -180,7 +187,7 @@ export default function DashboardPage() {
             >
               Alle neuen Sprachproben herunterladen
             </Button>
-            <CreatePatientDialog onCreated={fetchPatients} buttonSize="sm" />
+            <CreatePatientDialog onCreated={handleChanged} buttonSize="sm" />
           </div>
         )}
       </div>
@@ -196,6 +203,8 @@ export default function DashboardPage() {
           {fetchError}
         </Alert>
       )}
+
+      <VisitTimeline patients={patients} refreshKey={timelineVersion} />
 
       {/* Compact summary strip (also acts as filter) */}
       <div className="section mb-3 flex flex-wrap" role="group" aria-label="Filter nach Status">
@@ -238,7 +247,7 @@ export default function DashboardPage() {
       <PatientList
         patients={patients}
         loading={loading}
-        onRefresh={fetchPatients}
+        onRefresh={handleChanged}
         selectedIds={selectedIds}
         onSelectionChange={setSelectedIds}
         activeFilter={activeFilter}

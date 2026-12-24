@@ -9,6 +9,7 @@ import type {
   Center,
   PlannableVisitType,
   StartVisitType,
+  Timeline,
 } from '../types';
 import type { RecordingDeviceInfo } from '../utils/deviceInfo';
 import type { RecordingAttempts } from '../utils/audioCapture';
@@ -264,6 +265,12 @@ export async function skipSession(patientId: string, sessionId: string): Promise
 
 export async function completeSession(patientId: string, sessionId: string): Promise<RecordingSession> {
   const { data } = await api.post(`/patients/${patientId}/sessions/${sessionId}/complete/`);
+  return data;
+}
+
+/** `center` (an id or `none`) is required for super admins and ignored for everyone else. */
+export async function getTimeline(center?: string): Promise<Timeline> {
+  const { data } = await api.get('/timeline/', { params: center ? { center } : {} });
   return data;
 }
 
