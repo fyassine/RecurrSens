@@ -37,7 +37,7 @@ describe('CreatePatientDialog', () => {
     await openDialog('SUPER_ADMIN');
     await screen.findByText(/MRI_… wird automatisch vergeben/);
     submit();
-    await waitFor(() => expect(createPatient).toHaveBeenCalledWith('', false, 'c1'));
+    await waitFor(() => expect(createPatient).toHaveBeenCalledWith('', false, 'c1', undefined));
   });
 
   it('super admin: has to choose a center', async () => {
@@ -64,7 +64,18 @@ describe('CreatePatientDialog', () => {
     expect(screen.queryByText('Zentrum')).not.toBeInTheDocument();
     expect(getCenters).not.toHaveBeenCalled();
     submit();
-    await waitFor(() => expect(createPatient).toHaveBeenCalledWith('', false, undefined));
+    await waitFor(() => expect(createPatient).toHaveBeenCalledWith('', false, undefined, undefined));
+  });
+
+  it('asks for the visit of a post-op patient, POD 1 by default', async () => {
+    await openDialog('CENTER_USER', 'MRI');
+    expect(screen.queryByRole('textbox', { name: 'Termin' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox', { name: /bereits postoperativ/ }));
+    expect(screen.getByRole('textbox', { name: 'Termin' })).toHaveValue('POD 1');
+    fireEvent.click(screen.getByRole('textbox', { name: 'Termin' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'POD 7', hidden: true }));
+    submit();
+    await waitFor(() => expect(createPatient).toHaveBeenCalledWith('', true, undefined, 'POD_7'));
   });
 
   it('center user without a code: the ID is required', async () => {
@@ -74,6 +85,6 @@ describe('CreatePatientDialog', () => {
     expect(createPatient).not.toHaveBeenCalled();
     fireEvent.change(idField()!, { target: { value: '0021' } });
     submit();
-    await waitFor(() => expect(createPatient).toHaveBeenCalledWith('0021', false, undefined));
+    await waitFor(() => expect(createPatient).toHaveBeenCalledWith('0021', false, undefined, undefined));
   });
 });

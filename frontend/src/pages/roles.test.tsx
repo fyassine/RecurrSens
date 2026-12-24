@@ -18,7 +18,8 @@ vi.mock('../api/client', async (importOriginal) => ({
     { exercise_id: 'i_n', title: 'Vokal I normal', description: '', example_audio_url: '' },
   ]),
   uploadAudioAsStaff: vi.fn(),
-  advancePublicPatient: vi.fn(),
+  getCenters: vi.fn().mockResolvedValue([]),
+  getTimeline: vi.fn().mockResolvedValue({ today: '2026-01-01', center: null, entries: [] }),
 }));
 vi.mock('../components/PatientHistorySidebar', () => ({ default: () => null }));
 vi.mock('../components/AudioPlayer', () => ({ AudioPlayer: () => null }));

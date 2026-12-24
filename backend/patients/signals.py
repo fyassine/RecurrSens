@@ -19,6 +19,7 @@ from django.db import transaction
 from django.db.models.signals import post_save, pre_delete
 from django.dispatch import receiver
 
+from . import schedule
 from .models import AudioFile, Patient, PatientAuditLog
 from .services import summarize_device_info
 
@@ -102,6 +103,12 @@ def log_patient_create(sender, instance: Patient, created: bool, **kwargs):
         logger.exception('Failed to write create audit log for patient %s', instance.patient_id)
 
 
+def _visit_name(audio_file: AudioFile) -> str:
+    if audio_file.session_id:
+        return schedule.visit_label(audio_file.session)
+    return audio_file.get_phase_display()
+
+
 # ---------------------------------------------------------------------------
 # Audio file upload
 # ---------------------------------------------------------------------------
@@ -113,12 +120,12 @@ def log_audio_upload(sender, instance: AudioFile, created: bool, **kwargs):
     if not created:
         return
     try:
-        phase_label = 'Prä-OP' if instance.phase == 'PRE_OP' else 'Post-OP'
+        phase_label = _visit_name(instance)
         exercise_label = instance.exercise_id.upper() if instance.exercise_id else ''
         file_name = f'Aufnahme [{exercise_label}]' if exercise_label else 'Aufnahme'
 
         device_summary = summarize_device_info(instance.device_info)
-        detail_msg = f'1 Aufnahme hinzugefügt — {phase_label} Sektion'
+        detail_msg = f'1 Aufnahme hinzugefügt — {phase_label}'
         if device_summary:
             detail_msg += f' ({device_summary})'
 
@@ -148,7 +155,7 @@ def log_audio_upload(sender, instance: AudioFile, created: bool, **kwargs):
 def log_audio_delete(sender, instance: AudioFile, **kwargs):
     """Write a 'delete' audit entry just before an audio file is removed."""
     try:
-        phase_label = 'Prä-OP' if instance.phase == 'PRE_OP' else 'Post-OP'
+        phase_label = _visit_name(instance)
         exercise_label = instance.exercise_id.upper() if instance.exercise_id else ''
         # Derive a human-friendly storage filename from the key
         storage_file = instance.storage_key.rsplit('/', 1)[-1] if instance.storage_key else ''

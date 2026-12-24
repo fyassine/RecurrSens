@@ -200,8 +200,9 @@ class PatientEditRightsTest(_Base):
         self.assertEqual(resp.status_code, 200)
 
     def test_center_user_sessions_and_advance_stay_allowed(self):
+        Patient.objects.filter(pk=self.patient.pk).update(status='PRE_OP_DONE')
         client = self._client(self.user_a)
-        resp = client.post(f'{self._url()}sessions/', {'phase': 'PRE_OP'})
+        resp = client.post(f'{self._url()}sessions/', {'visit_type': 'FURTHER'})
         self.assertEqual(resp.status_code, 201)
         resp = client.patch(
             f'{self._url()}sessions/{resp.data["id"]}/',
@@ -213,6 +214,16 @@ class PatientEditRightsTest(_Base):
 
 
 class OverwriteRulesTest(_Base):
+    def setUp(self):
+        super().setUp()
+        # The open pre-op visit, which the patient link records into.
+        self.visit = RecordingSession.objects.create(
+            patient=self.patient, phase='PRE_OP', session_number=1
+        )
+
+    def _audio(self, exercise_id='a_n', session=None, **kwargs):
+        return super()._audio(exercise_id, session or self.visit, **kwargs)
+
     def test_upload(self):
         self.assertEqual(self._upload(self.user_a).status_code, 201)
         original = AudioFile.objects.get()
@@ -229,7 +240,7 @@ class OverwriteRulesTest(_Base):
             self.assertEqual(AudioFile.objects.count(), 1)
 
     def test_upload_refused_when_only_the_storage_key_is_taken(self):
-        self._audio('i_n', key=f'{self.patient.id}/pre/a_n.webm')
+        self._audio('i_n', key=f'{self.patient.id}/pre_1/a_n.webm')
         self.assertEqual(self._upload(self.user_a).status_code, 409)
         self.s3['upload_audio_to_s3'].assert_not_called()
 
@@ -237,7 +248,7 @@ class OverwriteRulesTest(_Base):
         self._audio()
         base = f'/api/p/{self.patient.id}/audio'
         body = {
-            'storage_key': f'{self.patient.id}/pre/a_n.webm',
+            'storage_key': f'{self.patient.id}/pre_1/a_n.webm',
             'exerciseId': 'a_n',
             'phase': 'PRE_OP',
         }
@@ -276,9 +287,7 @@ class OverwriteRulesTest(_Base):
         self.assertEqual(first.actor, 'patient')
 
     def test_reassign_onto_an_occupied_slot_is_refused_for_everyone(self):
-        first = RecordingSession.objects.create(
-            patient=self.patient, phase='PRE_OP', session_number=1
-        )
+        first = self.visit
         second = RecordingSession.objects.create(
             patient=self.patient, phase='PRE_OP', session_number=2
         )

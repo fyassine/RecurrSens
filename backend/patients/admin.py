@@ -3,9 +3,10 @@ Django Admin configuration for the patients app.
 Provides a rich admin interface for managing patients, audio files, exercises, and sessions.
 """
 
-from django.contrib import admin
+from django.contrib import admin, messages
+from django.db import transaction
 
-from . import services
+from . import schedule, services
 from .models import (
     AudioFile,
     Center,
@@ -47,9 +48,12 @@ def soft_delete_patients(modeladmin, request, queryset):
 
 @admin.action(description='Neue POST_OP Sitzung erstellen')
 def create_postop_session(modeladmin, request, queryset):
-    """Create a new POST_OP recording session for selected patients."""
+    """Plan a further visit for today for the selected patients."""
     for patient in queryset:
-        services.create_recording_session(patient, 'POST_OP')
+        try:
+            services.add_visit(patient, request.user.get_username(), 'FURTHER')
+        except schedule.VisitError as e:
+            modeladmin.message_user(request, f'{patient.patient_id}: {e}', messages.WARNING)
 
 
 def _attempts_summary(obj) -> str:
@@ -60,8 +64,23 @@ def _attempts_summary(obj) -> str:
     return f'{obj.attempt_count} ({reasons})' if reasons else str(obj.attempt_count)
 
 
+class PatientLockMixin:
+    """
+    Saving holds the patient's row lock, and edits a row read after taking it, so a
+    concurrent upload or completion is not undone. Admin views are atomic.
+    """
+
+    def get_object(self, request, object_id, from_field=None):
+        obj = super().get_object(request, object_id, from_field)
+        if obj is not None and request.method == 'POST':
+            # On Patient itself, `patient_id` is the pseudonym.
+            services.lock_patient(obj.pk if isinstance(obj, Patient) else obj.patient_id)
+            obj.refresh_from_db()
+        return obj
+
+
 @admin.register(Patient)
-class PatientAdmin(admin.ModelAdmin):
+class PatientAdmin(PatientLockMixin, admin.ModelAdmin):
     """Admin configuration for Patient model."""
 
     list_display = (
@@ -78,7 +97,7 @@ class PatientAdmin(admin.ModelAdmin):
     )
     list_filter = ('status', 'prediction_pre', 'prediction_post', 'deleted_at', 'center')
     search_fields = ('patient_id',)
-    readonly_fields = ('id', 'created_at', 'updated_at', 'deleted_at')
+    readonly_fields = ('id', 'status', 'created_at', 'updated_at', 'deleted_at')
     ordering = ('-created_at',)
     actions = [soft_delete_patients, create_postop_session]
 
@@ -152,7 +171,7 @@ class PatientAdmin(admin.ModelAdmin):
 
 
 @admin.register(RecordingSession)
-class RecordingSessionAdmin(admin.ModelAdmin):
+class RecordingSessionAdmin(PatientLockMixin, admin.ModelAdmin):
     """Admin configuration for RecordingSession model."""
 
     list_display = (
@@ -175,12 +194,24 @@ class RecordingSessionAdmin(admin.ModelAdmin):
         'gradcam_percentage',
         'ai_reasoning',
         'ai_analyzed_at',
+        'visit_type',
+        'planned_date',
+        'window_start',
+        'window_end',
+        'started_at',
+        'completed_at',
+        'skipped_at',
     )
     raw_id_fields = ('patient',)
 
+    def save_model(self, request, obj, form, change):
+        with transaction.atomic():
+            services.lock_patient(obj.patient_id)
+            obj.save()
+
 
 @admin.register(AudioFile)
-class AudioFileAdmin(admin.ModelAdmin):
+class AudioFileAdmin(PatientLockMixin, admin.ModelAdmin):
     """Admin configuration for AudioFile model."""
 
     list_display = (

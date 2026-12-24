@@ -38,6 +38,7 @@ from django.utils import timezone
 from user_agents import parse as parse_ua
 from weasyprint import HTML
 
+from . import schedule
 from .models import (
     AudioFile,
     Center,
@@ -313,7 +314,9 @@ def _take_next_patient_id(center) -> str:
     return f'{prefix}{center.last_patient_number:03d}'
 
 
-def create_patient(center, patient_id: str = '', start_post_op: bool = False) -> Patient:
+def create_patient(
+    center, patient_id: str = '', start_post_op: bool = False, start_visit: str = 'POD_1'
+) -> Patient:
     """
     Create a patient in *center*, numbering it `CODE_nnn` if *patient_id* is blank.
 
@@ -336,21 +339,10 @@ def create_patient(center, patient_id: str = '', start_post_op: bool = False) ->
             raise
 
         if start_post_op:
-            init_post_op_patient(patient)
+            init_post_op_patient(patient, start_visit)
+        else:
+            schedule.ensure_pre_op_visit(patient)
     return patient
-
-
-# =============================================================================
-# Workflow State Machine
-# =============================================================================
-
-# Valid status transitions (CONSENT_GIVEN kept for backward compat but not used in new flow)
-STATUS_TRANSITIONS = {
-    Patient.Status.NEW: Patient.Status.CONSENT_GIVEN,
-    Patient.Status.CONSENT_GIVEN: Patient.Status.PRE_OP_DONE,
-    Patient.Status.PRE_OP_DONE: Patient.Status.POST_OP_STARTED,
-    Patient.Status.POST_OP_STARTED: Patient.Status.POST_OP_DONE,
-}
 
 
 # =============================================================================
@@ -360,22 +352,16 @@ STATUS_TRANSITIONS = {
 
 def create_recording_session(patient: Patient, phase: str) -> RecordingSession:
     """
-    Create a new recording session for a patient.
-    Auto-increments session_number per patient and phase.
+    Create an unplanned recording session with the next number of the phase.
+    Staff visits are planned with add_visit.
     """
-    last_session = (
-        RecordingSession.objects.filter(patient=patient, phase=phase)
-        .order_by('-session_number')
-        .first()
+    visit_type = (
+        RecordingSession.VisitType.PRE_OP
+        if phase == RecordingSession.Phase.PRE_OP
+        else RecordingSession.VisitType.LEGACY
     )
-    next_number = (last_session.session_number + 1) if last_session else 1
-
-    session = RecordingSession.objects.create(
-        patient=patient,
-        phase=phase,
-        session_number=next_number,
-    )
-    logger.info(f'Created {phase} session {next_number} for patient {patient.id}')
+    session = schedule.create_visit(patient, phase, visit_type)
+    logger.info(f'Created {phase} session {session.session_number} for patient {patient.id}')
     # TODO: Send email notification with QR code / recording link to patient
     # Requires SMTP configuration. See tasks.py send_session_email() stub.
     return session
@@ -383,8 +369,8 @@ def create_recording_session(patient: Patient, phase: str) -> RecordingSession:
 
 def get_active_session(patient: Patient, phase: str) -> RecordingSession | None:
     """
-    Get the latest recording session for a patient and phase.
-    This is the session that audio uploads will be assigned to.
+    The newest session of a phase by number. A fallback only: which visit the
+    patient records next is decided by schedule.active_visit.
     """
     return (
         RecordingSession.objects.filter(patient=patient, phase=phase)
@@ -393,135 +379,220 @@ def get_active_session(patient: Patient, phase: str) -> RecordingSession | None:
     )
 
 
-def trigger_inference(patient: Patient, phase: str) -> None:
-    """Queue AI inference for the visit just completed (the phase's active session)."""
+def trigger_inference(patient: Patient, phase: str, session_id) -> None:
+    """Queue AI inference for one completed visit."""
     try:
         from .tasks import run_inference_task
 
-        session = get_active_session(patient, phase)
-        run_inference_task.delay(str(patient.id), phase, str(session.id) if session else None)
+        run_inference_task.delay(str(patient.id), phase, str(session_id))
     except Exception as e:
         logger.error(f'Failed to trigger inference for patient {patient.id}: {e}')
 
 
-def advance_patient_step(patient: Patient) -> Patient:
+# =============================================================================
+# Workflow State Machine
+# =============================================================================
+
+
+def _require_all_exercises(visit: RecordingSession) -> None:
+    done = set(visit.audio_files.values_list('exercise_id', flat=True))
+    done |= set(visit.exercise_skips.values_list('exercise_id', flat=True))
+    active = Exercise.objects.filter(is_active=True).values_list('exercise_id', flat=True)
+    if set(active) - done:
+        raise schedule.refusal('incomplete')
+
+
+def _complete(patient: Patient, visit: RecordingSession) -> None:
+    """
+    Complete an open visit, move the status, plan the next visit and queue the AI.
+    Caller holds the patient lock.
+    """
+    now = timezone.now()
+    visit.completed_at = now
+    visit.save(update_fields=['completed_at'])
+
+    if visit.phase == RecordingSession.Phase.PRE_OP:
+        if patient.status in schedule.BEFORE_PRE_OP_DONE:
+            patient.status = Patient.Status.PRE_OP_DONE
+            patient.pre_op_date = now
+    else:
+        patient.status = schedule.post_op_status(patient)
+        patient.post_op_date = patient.post_op_date or now
+    patient.save()
+
+    schedule.schedule_next(patient, visit, done=timezone.localdate(now))
+    phase, session_id = visit.phase, visit.pk
+    transaction.on_commit(lambda: trigger_inference(patient, phase, session_id))
+
+
+def advance_patient_step(
+    patient: Patient, by_patient: bool = False, actor: str | None = None
+) -> Patient:
     """
     Advance a patient to the next workflow step.
 
-    State machine:
-        NEW → CONSENT_GIVEN → PRE_OP_DONE →
-        POST_OP_STARTED → POST_OP_DONE
+    NEW starts the pre-op visit and CONSENT_GIVEN completes it. Afterwards the
+    active post-op visit is started, then completed. *by_patient* (public
+    endpoint) additionally enforces the visit window and completeness; *actor* is
+    the staff username for the audit log.
 
-    In the new flow, NEW → CONSENT_GIVEN is triggered by the landing page
-    (Start button), and CONSENT_GIVEN → PRE_OP_DONE happens when recordings
-    are complete. A PRE_OP recording session is auto-created on the first advance.
-
-    Side effects:
-        - Creates first PRE_OP session when advancing from NEW
-        - Sets pre_op_date when advancing to PRE_OP_DONE
-        - Sets post_op_date when advancing to POST_OP_DONE
-        - Triggers inference tasks on PRE_OP_DONE and POST_OP_DONE
-
-    Returns the updated patient instance.
-    Raises ValueError if the transition is invalid.
+    Returns the freshly read patient. Raises schedule.VisitError (a ValueError).
     """
-    current = patient.status
-    next_status = STATUS_TRANSITIONS.get(current)
+    with transaction.atomic():
+        patient = lock_patient(patient.pk)
+        current = patient.status
+        sessions = schedule.visits_of(patient)
 
-    if not next_status:
-        raise ValueError(
-            f'Patient "{patient.patient_id}" kann nicht weiter voranschreiten. '
-            f'Aktueller Status: {patient.get_status_display()}'
+        if current == Patient.Status.NEW:
+            visit = schedule.open_pre_op_visit(sessions) or schedule.ensure_pre_op_visit(patient)
+            visit.started_at = visit.started_at or timezone.now()
+            visit.save(update_fields=['started_at'])
+            patient.status = Patient.Status.CONSENT_GIVEN
+            patient.save()
+        elif current == Patient.Status.CONSENT_GIVEN:
+            visit = schedule.open_pre_op_visit(sessions) or schedule.ensure_pre_op_visit(patient)
+            if by_patient:
+                _require_all_exercises(visit)
+            _complete(patient, visit)
+        else:
+            visit = schedule.active_visit(patient, sessions)
+            if visit is None:
+                raise schedule.VisitError(
+                    f'Patient "{patient.patient_id}" kann nicht weiter voranschreiten: '
+                    'Es ist kein Termin offen.',
+                    'no_visit',
+                )
+            if by_patient and schedule.patient_state(visit) == 'TOO_EARLY':
+                raise schedule.refusal('too_early')
+            if visit.started_at is None:
+                visit.started_at = timezone.now()
+                visit.save(update_fields=['started_at'])
+                patient.status = Patient.Status.POST_OP_STARTED
+                patient.save()
+            else:
+                if by_patient:
+                    _require_all_exercises(visit)
+                _complete(patient, visit)
+
+        labels = dict(Patient.Status.choices)
+        _audit_edit(
+            patient,
+            'Status geändert',
+            f'{labels.get(current, current)} → {labels.get(patient.status, patient.status)} '
+            f'({schedule.visit_label(visit)})',
+            actor,
         )
 
-    # Apply transition
-    patient.status = next_status
-
-    # Set operation dates
-    if next_status == Patient.Status.PRE_OP_DONE:
-        patient.pre_op_date = timezone.now()
-    elif next_status == Patient.Status.POST_OP_DONE:
-        patient.post_op_date = timezone.now()
-
-    patient.save()
-
-    # Log status change in PatientAuditLog
-    try:
-        status_labels = {
-            'NEW': 'Neu',
-            'CONSENT_GIVEN': 'Einwilligung erteilt',
-            'PRE_OP_DONE': 'Prä-OP abgeschlossen',
-            'POST_OP_STARTED': 'Post-OP begonnen',
-            'POST_OP_DONE': 'Post-OP abgeschlossen',
-        }
-        old_label = status_labels.get(current, current)
-        new_label = status_labels.get(next_status, next_status)
-        PatientAuditLog.objects.create(
-            patient=patient,
-            event_type=PatientAuditLog.EventType.EDIT,
-            event='Status geändert',
-            detail=f'{old_label} → {new_label}',
-            files=[],
-            actor=PatientAuditLog.Actor.PATIENT,
-            actor_name=f'{patient.patient_id} (Patient)',
-        )
-    except Exception:
-        logger.exception('Failed to write advance audit log for patient %s', patient.id)
-
-    # Auto-create the first session for each phase when the patient enters it.
-    # get_or_create is race-safe: the unique_together (patient, phase,
-    # session_number) constraint prevents duplicate sessions under concurrent
-    # /advance/ requests. Without this, the first POST_OP recording bout has
-    # no session to attach to (session=NULL) until an admin manually starts a
-    # follow-up session, which then wrongly absorbs those orphaned files as
-    # if they were the same visit (see PatientDetailsPage buildPostOpSections).
-    if next_status == Patient.Status.CONSENT_GIVEN:
-        RecordingSession.objects.get_or_create(
-            patient=patient,
-            phase=RecordingSession.Phase.PRE_OP,
-            session_number=1,
-        )
-    elif next_status == Patient.Status.POST_OP_STARTED:
-        RecordingSession.objects.get_or_create(
-            patient=patient,
-            phase=RecordingSession.Phase.POST_OP,
-            session_number=1,
-        )
-
-    # Trigger async inference tasks
-    if next_status in (Patient.Status.PRE_OP_DONE, Patient.Status.POST_OP_DONE):
-        phase = 'PRE_OP' if next_status == Patient.Status.PRE_OP_DONE else 'POST_OP'
-        trigger_inference(patient, phase)
-
-    logger.info(f'Patient {patient.id} advanced from {current} to {next_status}')
+    logger.info(f'Patient {patient.id} advanced from {current} to {patient.status}')
     return patient
 
 
-def init_post_op_patient(patient: Patient) -> Patient:
+def _audit_edit(patient: Patient, event: str, detail: str, actor: str | None) -> None:
+    """*actor* is a staff username; None means the patient."""
+    try:
+        # Savepoint: a failed insert must not break the caller's transaction.
+        with transaction.atomic():
+            PatientAuditLog.objects.create(
+                patient=patient,
+                event_type=PatientAuditLog.EventType.EDIT,
+                event=event,
+                detail=detail,
+                files=[],
+                actor=PatientAuditLog.Actor.ADMIN if actor else PatientAuditLog.Actor.PATIENT,
+                actor_name=actor or f'{patient.patient_id} (Patient)',
+            )
+    except Exception:
+        logger.exception('Failed to write audit log for patient %s', patient.id)
+
+
+def init_post_op_patient(patient: Patient, start_visit: str = 'POD_1') -> Patient:
     """
     Initialise a newly created patient directly as post-operative.
 
     Used when a patient presents for their first visit after surgery and has no
-    pre-operative recordings.  The function:
-        - Sets status to POST_OP_STARTED
-        - Records post_op_date as now()
-        - Creates the first POST_OP recording session
-
-    Returns the updated patient instance.
+    pre-operative recordings. The first visit is planned for today and started;
+    the chain continues from it.
     """
     now = timezone.now()
-    patient.status = Patient.Status.POST_OP_STARTED
-    # Set pre_op_date alongside post_op_date so downstream timelines/reports
-    # don't see a null pre-op timestamp when pre-op is skipped.
-    if patient.pre_op_date is None:
-        patient.pre_op_date = now
-    patient.post_op_date = now
-    patient.save(update_fields=['status', 'pre_op_date', 'post_op_date', 'updated_at'])
-
-    create_recording_session(patient, RecordingSession.Phase.POST_OP)
+    with transaction.atomic():
+        lock_patient(patient.pk)
+        patient.status = Patient.Status.POST_OP_STARTED
+        # Set pre_op_date alongside post_op_date so downstream timelines/reports
+        # don't see a null pre-op timestamp when pre-op is skipped.
+        if patient.pre_op_date is None:
+            patient.pre_op_date = now
+        patient.post_op_date = now
+        patient.save(update_fields=['status', 'pre_op_date', 'post_op_date', 'updated_at'])
+        schedule.create_post_op_start_visit(patient, start_visit)
 
     logger.info(f'Patient {patient.id} initialised directly as POST_OP_STARTED')
     return patient
+
+
+# =============================================================================
+# Staff visit actions
+# =============================================================================
+
+
+def add_visit(patient: Patient, actor: str, visit_type: str, **dates) -> RecordingSession:
+    with transaction.atomic():
+        patient = lock_patient(patient.pk)
+        visit = schedule.add_visit(patient, visit_type, **dates)
+        _audit_edit(
+            patient,
+            'Termin angelegt',
+            f'{schedule.visit_label(visit)}: geplant am {visit.planned_date:%d.%m.%Y}',
+            actor,
+        )
+    return visit
+
+
+def _visit_for_update(patient: Patient, session_id) -> RecordingSession:
+    """Re-read under the lock. Raises RecordingSession.DoesNotExist."""
+    try:
+        return RecordingSession.objects.get(pk=session_id, patient=patient)
+    except (ValidationError, ValueError, TypeError):
+        raise RecordingSession.DoesNotExist from None
+
+
+def move_visit(patient: Patient, session_id, actor: str, **dates) -> RecordingSession:
+    with transaction.atomic():
+        patient = lock_patient(patient.pk)
+        visit = _visit_for_update(patient, session_id)
+        old = visit.planned_date
+        schedule.move_visit(patient, visit, **dates)
+        _audit_edit(
+            patient,
+            'Termin verschoben',
+            f'{schedule.visit_label(visit)}: {old:%d.%m.%Y} → {visit.planned_date:%d.%m.%Y}',
+            actor,
+        )
+    return visit
+
+
+def skip_visit(patient: Patient, session_id, actor: str) -> RecordingSession:
+    with transaction.atomic():
+        patient = lock_patient(patient.pk)
+        visit = _visit_for_update(patient, session_id)
+        schedule.skip_visit(patient, visit)
+        _audit_edit(patient, 'Termin übersprungen', schedule.visit_label(visit), actor)
+    return visit
+
+
+def complete_visit(patient: Patient, session_id, actor: str) -> RecordingSession:
+    with transaction.atomic():
+        patient = lock_patient(patient.pk)
+        visit = _visit_for_update(patient, session_id)
+        if not schedule.is_open(visit):
+            raise schedule.VisitError('Dieser Termin ist nicht mehr offen.', 'invalid')
+        if not (visit.audio_files.exists() or visit.exercise_skips.exists()):
+            raise schedule.VisitError(
+                'Für diesen Termin gibt es noch keine Aufnahme und keine übersprungene Übung.',
+                'invalid',
+            )
+        _complete(patient, visit)
+        _audit_edit(patient, 'Termin abgeschlossen', schedule.visit_label(visit), actor)
+    return visit
 
 
 # =============================================================================
@@ -548,31 +619,32 @@ def check_completeness(patient: Patient) -> dict:
         missing.append('patientId')
 
     # Required audio files
-    active_exercises = Exercise.objects.filter(is_active=True)
-    exercise_ids = list(active_exercises.values_list('exercise_id', flat=True))
+    exercise_ids = list(
+        Exercise.objects.filter(is_active=True).values_list('exercise_id', flat=True)
+    )
+    sessions = schedule.visits_of(patient)
+    rows = [
+        *patient.audio_files.values_list('session_id', 'exercise_id', 'phase'),
+        *patient.exercise_skips.values_list('session_id', 'exercise_id', 'phase'),
+    ]
 
-    pre_files = patient.audio_files.filter(phase='PRE_OP')
-    post_files = patient.audio_files.filter(phase='POST_OP')
+    pre_visits = [s for s in sessions if s.phase == 'PRE_OP']
+    post_visits = [s for s in sessions if s.phase == 'POST_OP']
+    current = schedule.open_post_op_visit(post_visits) or schedule.last_completed_visit(post_visits)
 
-    skipped_pre = patient.exercise_skips.filter(phase='PRE_OP')
-    skipped_post = patient.exercise_skips.filter(phase='POST_OP')
-
-    pre_exercise_ids = set(pre_files.values_list('exercise_id', flat=True))
-    post_exercise_ids = set(post_files.values_list('exercise_id', flat=True))
-
-    skipped_pre_ids = set(skipped_pre.values_list('exercise_id', flat=True))
-    skipped_post_ids = set(skipped_post.values_list('exercise_id', flat=True))
-
-    pre_done_ids = pre_exercise_ids | skipped_pre_ids
-    post_done_ids = post_exercise_ids | skipped_post_ids
-
-    missing_pre = [eid for eid in exercise_ids if eid not in pre_done_ids]
-    if missing_pre:
-        missing.append(f'preOpAudio:{",".join(missing_pre)}')
-
-    missing_post = [eid for eid in exercise_ids if eid not in post_done_ids]
-    if missing_post:
-        missing.append(f'postOpAudio:{",".join(missing_post)}')
+    for label, phase, visits, judged in (
+        ('preOpAudio', 'PRE_OP', pre_visits, pre_visits),
+        ('postOpAudio', 'POST_OP', post_visits, [current] if current else []),
+    ):
+        if visits:
+            ids = {s.pk for s in judged}
+            done = {exercise for session, exercise, _ in rows if session in ids}
+        else:
+            # Recordings from before visits existed.
+            done = {e for session, e, row_phase in rows if session is None and row_phase == phase}
+        open_ids = [eid for eid in exercise_ids if eid not in done]
+        if open_ids:
+            missing.append(f'{label}:{",".join(open_ids)}')
 
     # Warnings for AI results (non-blocking)
     if patient.current_prediction('PRE_OP') == Patient.PredictionStatus.TODO:
@@ -669,7 +741,7 @@ def select_export(patients, scope, new_only: bool) -> list:
     *new_only*, only recordings not yet downloaded in *scope*, and only patients
     that have any.
     """
-    patients = list(patients.prefetch_related('audio_files__session'))
+    patients = list(patients.prefetch_related('audio_files__session', 'sessions'))
     selection = [(patient, list(patient.audio_files.all())) for patient in patients]
     if not new_only:
         return selection
@@ -715,7 +787,8 @@ def build_export_zip(selection: list) -> ExportBundle:
     - metadata.csv: One row per patient with patient-level metadata
     - recordings.csv: One row per recording with device and audio telemetry
     - {patient_id}/prae_op[_{n}]/: Pre-op audio files (n from the second visit on)
-    - {patient_id}/post_op_{n}/: Post-op audio files per session
+    - {patient_id}/pod_1|pod_2|pod_7/, weitere_aufnahme_{n}/: Scheduled post-op visits
+    - {patient_id}/post_op_{n}/: Post-op visits from before the schedule
     - errors.txt: Recordings that could not be fetched, if any
 
     Holds one recording in memory at a time. Marks nothing as downloaded; see
@@ -730,6 +803,34 @@ def build_export_zip(selection: list) -> ExportBundle:
         tmp.close()
         raise
     return ExportBundle(tmp, size, written_ids, patients, len(errors))
+
+
+def _visit_folder(phase: str, session, label: str) -> str:
+    number = session.session_number if session else 1
+    if phase == 'PRE_OP':
+        return f'prae_op_{number}' if number > 1 else 'prae_op'
+    if not session:
+        return 'post_op'
+    if session.visit_type in schedule.PODS:
+        return session.visit_type.lower()
+    if session.visit_type == RecordingSession.VisitType.FURTHER:
+        return f'weitere_aufnahme_{label.rsplit(" ", 1)[-1]}'
+    return f'post_op_{number}'
+
+
+def _visit_columns(session, label: str) -> list:
+    if not session:
+        return ['', '', '', '']
+    completed = session.completed_at
+    late = ''
+    if session.window_end and not session.skipped_at:
+        late = 'Ja' if schedule.is_late(session) else 'Nein'
+    return [
+        label,
+        _format_date(session.planned_date),
+        _format_date(timezone.localdate(completed)) if completed else '',
+        late,
+    ]
 
 
 def _write_export(target, selection: list) -> tuple[list, list, list[str]]:
@@ -770,6 +871,10 @@ def _write_export(target, selection: list) -> tuple[list, list, list[str]]:
             'Aufnahmeversuche',
             'Verworfene_Versuche',
             'Erstellt_am',
+            'Besuch',
+            'Geplant_am',
+            'Abgeschlossen_am',
+            'Verspaetet',
         ]
     )
 
@@ -798,14 +903,13 @@ def _write_export(target, selection: list) -> tuple[list, list, list[str]]:
             )
 
             written_before = len(written_ids)
+            labels = schedule.visit_labels(patient.sessions.all())
             for audio_file in audio_files:
                 _, ext = os.path.splitext(audio_file.storage_key)
                 session = audio_file.session
                 session_num = session.session_number if session else 1
-                if audio_file.phase == 'PRE_OP':
-                    subdir = f'prae_op_{session_num}' if session_num > 1 else 'prae_op'
-                else:
-                    subdir = f'post_op_{session_num}' if session else 'post_op'
+                label = labels.get(session.pk, '') if session else ''
+                subdir = _visit_folder(audio_file.phase, session, label)
                 zip_path = _unique_name(
                     f'{folder}/{subdir}/{safe_filename(audio_file.exercise_id)}', ext, paths
                 )
@@ -838,6 +942,7 @@ def _write_export(target, selection: list) -> tuple[list, list, list[str]]:
                         audio_file.attempt_count if audio_file.attempt_count is not None else '',
                         summarize_rejected_attempts(audio_file.rejected_attempts),
                         _format_date(audio_file.created_at),
+                        *_visit_columns(session, label),
                     ]
                 )
 
@@ -953,13 +1058,23 @@ def delete_patient_with_files(patient: Patient, reason: str = 'admin') -> None:
     """
     from .signals import deletion_reason
 
-    with deletion_reason(reason):
-        # Delete audio files from S3
-        for audio_file in patient.audio_files.all():
-            delete_audio_from_s3(audio_file.storage_key)
+    with transaction.atomic(), deletion_reason(reason):
+        lock_patient(patient.pk)
+        patient.refresh_from_db()
+        _soft_delete(patient)
 
-        # Delete AudioFile DB records
-        patient.audio_files.all().delete()
+    logger.info(
+        f'Soft-deleted patient {patient.patient_id}: audio files removed, metadata preserved'
+    )
+
+
+def _soft_delete(patient: Patient) -> None:
+    # Delete audio files from S3
+    for audio_file in patient.audio_files.all():
+        delete_audio_from_s3(audio_file.storage_key)
+
+    # Delete AudioFile DB records
+    patient.audio_files.all().delete()
 
     # Clear AI prediction fields
     patient.prediction_pre = Patient.PredictionStatus.TODO
@@ -984,10 +1099,6 @@ def delete_patient_with_files(patient: Patient, reason: str = 'admin') -> None:
     # Mark as soft-deleted
     patient.deleted_at = timezone.now()
     patient.save()
-
-    logger.info(
-        f'Soft-deleted patient {patient.patient_id}: audio files removed, metadata preserved'
-    )
 
 
 # =============================================================================

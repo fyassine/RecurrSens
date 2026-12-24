@@ -31,7 +31,7 @@ describe('RecordingScreen', () => {
   it('uploads the microphone details when no stream came from the landing screen', async () => {
     installFakeMedia();
     renderWithProviders(
-      <RecordingScreen token="t" phase="PRE_OP" micStream={null} onComplete={vi.fn()} />,
+      <RecordingScreen token="t" phase="PRE_OP" title="Prä-OP" micStream={null} onComplete={vi.fn()} />,
     );
 
     const button = (await screen.findByText('Gedrückt halten zum Aufnehmen'))

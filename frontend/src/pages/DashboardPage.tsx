@@ -210,14 +210,14 @@ export default function DashboardPage() {
           title="Prä-OP"
           value={stats.waitingPre}
           active={activeFilter === 'PRE_OP'}
-          tooltip="Patienten mit ausstehenden Prä-OP-Aufnahmen"
+          tooltip="Patienten ohne begonnene Post-OP-Aufnahme"
           onClick={() => handleCardClick('PRE_OP')}
         />
         <SummarySegment
           title="Post-OP"
           value={stats.waitingPost}
           active={activeFilter === 'POST_OP'}
-          tooltip="Patienten mit abgeschlossenen Post-OP-Aufnahmen"
+          tooltip="Patienten mit begonnener oder abgeschlossener Post-OP-Aufnahme"
           onClick={() => handleCardClick('POST_OP')}
         />
       </div>

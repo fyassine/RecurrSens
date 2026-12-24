@@ -11,7 +11,7 @@ import {
   Title,
 } from '@mantine/core';
 import { CheckCircle2, MessageSquare } from 'lucide-react';
-import { submitFeedback } from '../../api/client';
+import { isConflict, submitFeedback } from '../../api/client';
 
 export default function FeedbackScreen({
   token,
@@ -50,8 +50,10 @@ export default function FeedbackScreen({
         skipped: false,
       });
       setShowSuccess(true);
-    } catch {
-      setError('Senden fehlgeschlagen. Sie können überspringen.');
+    } catch (err) {
+      // Already given or no longer due: move on.
+      if (isConflict(err)) onComplete();
+      else setError('Senden fehlgeschlagen. Sie können überspringen.');
     } finally {
       setSubmitMode(null);
     }

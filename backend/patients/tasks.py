@@ -66,6 +66,10 @@ def run_inference_task(self, patient_id: str, phase: str, session_id: str | None
     else:
         session = get_active_session(patient, phase)
 
+    if session and session.skipped_at:
+        logger.info(f'Inference task: visit {session.id} was skipped')
+        return
+
     if session:
         # No fallback to session-less recordings: which visit they belong to is unknown.
         audio_files = AudioFile.objects.filter(patient=patient, session=session)

@@ -15,7 +15,7 @@ export interface Patient {
   current_prediction_post: PredictionStatus;
   audio_count_pre: number;
   audio_count_post: number;
-  current_post_op_session_number: number | null;
+  current_visit: CurrentVisit | null;
   pre_op_date: string | null;
   post_op_date: string | null;
   deleted_at: string | null;
@@ -45,31 +45,82 @@ export interface PatientDetail extends Patient {
   sessions: RecordingSession[];
 }
 
+export type VisitType = 'PRE_OP' | 'POD_1' | 'POD_2' | 'POD_7' | 'FURTHER' | 'LEGACY';
+
+/** Visit types staff can plan; POD visits can also be the start of a post-op patient. */
+export type PlannableVisitType = 'POD_1' | 'POD_2' | 'POD_7' | 'FURTHER';
+export type StartVisitType = Exclude<PlannableVisitType, 'FURTHER'>;
+
+export type VisitState = 'PLANNED' | 'OPEN' | 'OVERDUE' | 'COMPLETED' | 'SKIPPED';
+
+/** Calendar days (planned date, window) are `YYYY-MM-DD` strings. */
+export interface CurrentVisit {
+  id: string;
+  visit_type: VisitType;
+  label: string;
+  state: VisitState;
+  planned_date: string | null;
+  window_start: string | null;
+  window_end: string | null;
+  is_late: boolean;
+}
+
+/** The visit the patient link is about. */
+export interface PublicVisit {
+  id: string;
+  label: string;
+  phase: 'PRE_OP' | 'POST_OP';
+  visit_type: VisitType;
+  state: 'TOO_EARLY' | 'OPEN' | 'LATE';
+  started: boolean;
+  planned_date: string | null;
+  window_start: string | null;
+  window_end: string | null;
+}
+
 export interface PatientPublic {
   status: PatientStatus;
   patient_id: string;
-  completed_exercise_ids_pre: string[];
-  completed_exercise_ids_post: string[];
-  skipped_exercise_ids_pre: string[];
-  skipped_exercise_ids_post: string[];
-  feedback_submitted_pre: boolean;
-  feedback_submitted_post: boolean;
-  current_post_op_session_number: number | null;
+  completed_exercise_ids: string[];
+  skipped_exercise_ids: string[];
+  visit: PublicVisit | null;
+  feedback_due: boolean;
   created_at: string;
 }
 
-export interface RecordingSession {
-  id: string;
+export interface RecordingSession extends CurrentVisit {
   phase: 'PRE_OP' | 'POST_OP';
   session_number: number;
   created_at: string;
   visit_date: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  skipped_at: string | null;
   prediction: PredictionStatus;
   ai_percentage_rp: number | null;
   gradcam_prediction: string;
   gradcam_percentage: number | null;
   ai_reasoning: string;
   ai_analyzed_at: string | null;
+}
+
+export interface TimelineEntry {
+  session_id: string;
+  patient: string;
+  patient_id: string;
+  patient_number: string | null;
+  visit_type: VisitType;
+  label: string;
+  planned_date: string;
+  window_start: string | null;
+  window_end: string | null;
+  state: 'PLANNED' | 'OPEN' | 'OVERDUE';
+}
+
+export interface Timeline {
+  today: string;
+  center: Center | null;
+  entries: TimelineEntry[];
 }
 
 export interface AudioFile {

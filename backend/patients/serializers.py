@@ -8,9 +8,11 @@ Provides different serializer variants depending on the consumer:
 """
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
+from . import schedule
 from .models import (
     AudioFile,
     Center,
@@ -21,12 +23,7 @@ from .models import (
     RecordingSession,
 )
 from .permissions import _get_center, _get_role
-from .services import (
-    create_patient,
-    get_active_session,
-    trigger_inference,
-    validate_manual_patient_id,
-)
+from .services import create_patient, lock_patient, validate_manual_patient_id
 
 
 def _field_errors(error: DjangoValidationError) -> serializers.ValidationError:
@@ -60,7 +57,24 @@ class ExerciseSerializer(serializers.ModelSerializer):
 
 
 class RecordingSessionSerializer(serializers.ModelSerializer):
-    """Serializer for recording sessions."""
+    """
+    Serializer for recording sessions. For many=True pass `labels` (see
+    schedule.visit_labels) in the context, or each label costs a query.
+    """
+
+    label = serializers.SerializerMethodField()
+    state = serializers.SerializerMethodField()
+    is_late = serializers.SerializerMethodField()
+
+    def get_label(self, obj):
+        labels = self.context.get('labels')
+        return labels[obj.pk] if labels else schedule.visit_label(obj)
+
+    def get_state(self, obj):
+        return schedule.staff_state(obj)
+
+    def get_is_late(self, obj):
+        return schedule.is_late(obj)
 
     class Meta:
         model = RecordingSession
@@ -70,6 +84,16 @@ class RecordingSessionSerializer(serializers.ModelSerializer):
             'session_number',
             'created_at',
             'visit_date',
+            'visit_type',
+            'label',
+            'planned_date',
+            'window_start',
+            'window_end',
+            'started_at',
+            'completed_at',
+            'skipped_at',
+            'state',
+            'is_late',
             'prediction',
             'ai_percentage_rp',
             'gradcam_prediction',
@@ -87,6 +111,19 @@ class RecordingSessionVisitDateSerializer(serializers.ModelSerializer):
         model = RecordingSession
         fields = ['id', 'visit_date']
         read_only_fields = ['id']
+
+
+class VisitDatesSerializer(serializers.Serializer):
+    """Input for moving a visit."""
+
+    planned_date = serializers.DateField()
+    days_before = serializers.IntegerField(required=False, min_value=0, max_value=14)
+    days_after = serializers.IntegerField(required=False, min_value=0, max_value=14)
+
+
+class VisitCreateSerializer(VisitDatesSerializer):
+    visit_type = serializers.ChoiceField(choices=['POD_1', 'POD_2', 'POD_7', 'FURTHER'])
+    planned_date = serializers.DateField(required=False)
 
 
 class AudioFileSerializer(serializers.ModelSerializer):
@@ -217,8 +254,25 @@ class CenterInfoMixin(serializers.Serializer):
     center_code = serializers.ReadOnlyField(source='center.code', default=None)
 
 
+class CurrentVisitMixin(serializers.Serializer):
+    """The active visit, else the last completed one."""
+
+    current_visit = serializers.SerializerMethodField()
+
+    def get_current_visit(self, obj):
+        sessions = list(obj.sessions.all())
+        visit = schedule.active_visit(obj, sessions) or schedule.last_completed_visit(sessions)
+        if visit is None:
+            return None
+        data = RecordingSessionSerializer(
+            visit, context={'labels': schedule.visit_labels(sessions)}
+        ).data
+        keys = ('id', 'visit_type', 'label', 'state', 'planned_date', 'window_start')
+        return {key: data[key] for key in (*keys, 'window_end', 'is_late')}
+
+
 class PatientListSerializer(
-    CenterInfoMixin, CurrentPredictionsMixin, serializers.ModelSerializer
+    CenterInfoMixin, CurrentPredictionsMixin, CurrentVisitMixin, serializers.ModelSerializer
 ):
     """
     Compact serializer for patient list view (admin dashboard).
@@ -227,7 +281,6 @@ class PatientListSerializer(
 
     audio_count_pre = serializers.SerializerMethodField()
     audio_count_post = serializers.SerializerMethodField()
-    current_post_op_session_number = serializers.SerializerMethodField()
     last_activity = serializers.ReadOnlyField()
     access_code_formatted = serializers.ReadOnlyField()
 
@@ -246,7 +299,7 @@ class PatientListSerializer(
             'current_prediction_post',
             'audio_count_pre',
             'audio_count_post',
-            'current_post_op_session_number',
+            'current_visit',
             'pre_op_date',
             'post_op_date',
             'deleted_at',
@@ -257,19 +310,16 @@ class PatientListSerializer(
         ]
         read_only_fields = fields
 
+    # Counted in Python so that the prefetched audio_files are used.
     def get_audio_count_pre(self, obj):
-        return obj.audio_files.filter(phase='PRE_OP').count()
+        return sum(1 for f in obj.audio_files.all() if f.phase == 'PRE_OP')
 
     def get_audio_count_post(self, obj):
-        return obj.audio_files.filter(phase='POST_OP').count()
-
-    def get_current_post_op_session_number(self, obj):
-        session = get_active_session(obj, 'POST_OP')
-        return session.session_number if session else None
+        return sum(1 for f in obj.audio_files.all() if f.phase == 'POST_OP')
 
 
 class PatientDetailSerializer(
-    CenterInfoMixin, CurrentPredictionsMixin, serializers.ModelSerializer
+    CenterInfoMixin, CurrentPredictionsMixin, CurrentVisitMixin, serializers.ModelSerializer
 ):
     """
     Full patient detail serializer (admin view).
@@ -279,8 +329,7 @@ class PatientDetailSerializer(
     audio_files = AudioFileCompactSerializer(many=True, read_only=True)
     audio_files_pre = serializers.SerializerMethodField()
     audio_files_post = serializers.SerializerMethodField()
-    sessions = RecordingSessionSerializer(many=True, read_only=True)
-    current_post_op_session_number = serializers.SerializerMethodField()
+    sessions = serializers.SerializerMethodField()
     last_activity = serializers.ReadOnlyField()
     access_code_formatted = serializers.ReadOnlyField()
 
@@ -316,13 +365,19 @@ class PatientDetailSerializer(
             'updated_at',
             # Sessions & Audio
             'sessions',
-            'current_post_op_session_number',
+            'current_visit',
             'audio_files',
             'audio_files_pre',
             'audio_files_post',
             'last_activity',
         ]
         read_only_fields = ['id', 'center', 'updated_at', 'deleted_at']
+
+    def get_sessions(self, obj):
+        sessions = list(obj.sessions.all())
+        return RecordingSessionSerializer(
+            sessions, many=True, context={'labels': schedule.visit_labels(sessions)}
+        ).data
 
     def get_audio_files_pre(self, obj):
         pre_files = obj.audio_files.filter(phase='PRE_OP')
@@ -332,80 +387,61 @@ class PatientDetailSerializer(
         post_files = obj.audio_files.filter(phase='POST_OP')
         return AudioFileCompactSerializer(post_files, many=True).data
 
-    def get_current_post_op_session_number(self, obj):
-        session = get_active_session(obj, 'POST_OP')
-        return session.session_number if session else None
-
 
 class PatientPublicSerializer(serializers.ModelSerializer):
     """
     Patient-facing serializer. Omits sensitive AI internals and admin-only fields.
     Used by the patient wizard (accessed via UUID token in URL).
-    Completion and skip tracking are scoped to the active session so that
-    longitudinal follow-up sessions always start with a clean slate.
+    Completion and skip tracking are scoped to the active visit so that every
+    visit starts with a clean slate.
     """
 
-    completed_exercise_ids_pre = serializers.SerializerMethodField()
-    completed_exercise_ids_post = serializers.SerializerMethodField()
-    skipped_exercise_ids_pre = serializers.SerializerMethodField()
-    skipped_exercise_ids_post = serializers.SerializerMethodField()
-    feedback_submitted_pre = serializers.SerializerMethodField()
-    feedback_submitted_post = serializers.SerializerMethodField()
-    current_post_op_session_number = serializers.SerializerMethodField()
+    completed_exercise_ids = serializers.SerializerMethodField()
+    skipped_exercise_ids = serializers.SerializerMethodField()
+    visit = serializers.SerializerMethodField()
+    feedback_due = serializers.SerializerMethodField()
 
     class Meta:
         model = Patient
         fields = [
             'status',
             'patient_id',
-            'completed_exercise_ids_pre',
-            'completed_exercise_ids_post',
-            'skipped_exercise_ids_pre',
-            'skipped_exercise_ids_post',
-            'feedback_submitted_pre',
-            'feedback_submitted_post',
-            'current_post_op_session_number',
+            'completed_exercise_ids',
+            'skipped_exercise_ids',
+            'visit',
+            'feedback_due',
             'created_at',
         ]
         read_only_fields = fields
 
-    def get_completed_exercise_ids_pre(self, obj):
-        session = get_active_session(obj, 'PRE_OP')
-        if not session:
-            return []
-        return list(obj.audio_files.filter(session=session).values_list('exercise_id', flat=True))
+    def get_completed_exercise_ids(self, obj):
+        visit = schedule.active_visit(obj)
+        return [f.exercise_id for f in obj.audio_files.all() if visit and f.session_id == visit.pk]
 
-    def get_completed_exercise_ids_post(self, obj):
-        session = get_active_session(obj, 'POST_OP')
-        if not session:
-            return []
-        return list(obj.audio_files.filter(session=session).values_list('exercise_id', flat=True))
+    def get_skipped_exercise_ids(self, obj):
+        visit = schedule.active_visit(obj)
+        return [s.exercise_id for s in obj.exercise_skips.all() if visit and s.session_id == visit.pk]
 
-    def get_skipped_exercise_ids_pre(self, obj):
-        session = get_active_session(obj, 'PRE_OP')
-        if not session:
-            return []
-        return list(
-            obj.exercise_skips.filter(session=session).values_list('exercise_id', flat=True)
-        )
+    def get_visit(self, obj):
+        sessions = list(obj.sessions.all())
+        visit = schedule.active_visit(obj, sessions)
+        if visit is None:
+            return None
+        return {
+            # Sent back with every recording, so an outdated tab cannot record into a newer visit.
+            'id': str(visit.pk),
+            'label': schedule.visit_labels(sessions)[visit.pk],
+            'phase': visit.phase,
+            'visit_type': visit.visit_type,
+            'state': schedule.patient_state(visit),
+            'started': visit.started_at is not None,
+            'planned_date': visit.planned_date and visit.planned_date.isoformat(),
+            'window_start': visit.window_start and visit.window_start.isoformat(),
+            'window_end': visit.window_end and visit.window_end.isoformat(),
+        }
 
-    def get_skipped_exercise_ids_post(self, obj):
-        session = get_active_session(obj, 'POST_OP')
-        if not session:
-            return []
-        return list(
-            obj.exercise_skips.filter(session=session).values_list('exercise_id', flat=True)
-        )
-
-    def get_feedback_submitted_pre(self, obj):
-        return obj.feedback_entries.filter(phase='PRE_OP').exists()
-
-    def get_feedback_submitted_post(self, obj):
-        return obj.feedback_entries.filter(phase='POST_OP').exists()
-
-    def get_current_post_op_session_number(self, obj):
-        session = get_active_session(obj, 'POST_OP')
-        return session.session_number if session else None
+    def get_feedback_due(self, obj):
+        return schedule.feedback_due(obj)
 
 
 class PatientCreateSerializer(serializers.ModelSerializer):
@@ -425,10 +461,13 @@ class PatientCreateSerializer(serializers.ModelSerializer):
         write_only=True,
         help_text='When true, the patient is initialised directly as POST_OP_STARTED.',
     )
+    start_visit = serializers.ChoiceField(
+        choices=['POD_1', 'POD_2', 'POD_7'], default='POD_1', write_only=True
+    )
 
     class Meta:
         model = Patient
-        fields = ['id', 'patient_id', 'center', 'start_post_op']
+        fields = ['id', 'patient_id', 'center', 'start_post_op', 'start_visit']
         read_only_fields = ['id', 'center']
 
     def validate(self, attrs):
@@ -466,6 +505,7 @@ class PatientCreateSerializer(serializers.ModelSerializer):
                 validated_data['center'],
                 validated_data['patient_id'],
                 validated_data['start_post_op'],
+                validated_data['start_visit'],
             )
         except DjangoValidationError as e:
             raise _field_errors(e) from None
@@ -510,45 +550,31 @@ class PatientUpdateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(e.message_dict['patient_id']) from None
         return value
 
+    def validate_status(self, value):
+        # The status follows from the visits (see services.advance_patient_step).
+        if self.instance and value != self.instance.status:
+            raise serializers.ValidationError('Der Status kann nicht manuell geändert werden.')
+        return value
+
     def update(self, instance, validated_data):
         import logging
 
-        from django.utils import timezone
-
         logger = logging.getLogger(__name__)
 
-        old_status = instance.status
-        old_patient_id = instance.patient_id
-        old_created_at = instance.created_at
-
-        new_status = validated_data.get('status', old_status)
-
-        instance = super().update(instance, validated_data)
+        validated_data.pop('status', None)
+        with transaction.atomic():
+            # Re-read under the lock: a full save of a stale row would undo a
+            # status change made meanwhile.
+            instance = lock_patient(instance.pk)
+            old_patient_id = instance.patient_id
+            old_created_at = instance.created_at
+            instance = super().update(instance, validated_data)
 
         # ── Write audit log entries ──────────────────────────────────────────
         try:
             from .models import PatientAuditLog
 
             changed_fields = []
-            if new_status != old_status:
-                status_labels = {
-                    'NEW': 'Neu',
-                    'CONSENT_GIVEN': 'Einwilligung erteilt',
-                    'PRE_OP_DONE': 'Prä-OP abgeschlossen',
-                    'POST_OP_STARTED': 'Post-OP begonnen',
-                    'POST_OP_DONE': 'Post-OP abgeschlossen',
-                }
-                old_label = status_labels.get(old_status, old_status)
-                new_label = status_labels.get(new_status, new_status)
-                PatientAuditLog.objects.create(
-                    patient=instance,
-                    event_type=PatientAuditLog.EventType.EDIT,
-                    event='Status geändert',
-                    detail=f'{old_label} → {new_label}',
-                    files=[],
-                    actor=PatientAuditLog.Actor.ADMIN,
-                    actor_name='admin',
-                )
             if instance.patient_id != old_patient_id:
                 changed_fields.append(f'Patienten-ID: {old_patient_id} → {instance.patient_id}')
             if 'created_at' in validated_data and validated_data['created_at'] is not None:
@@ -571,35 +597,6 @@ class PatientUpdateSerializer(serializers.ModelSerializer):
                 )
         except Exception:
             logger.exception('Failed to write edit audit log for patient %s', instance.id)
-
-        if new_status != old_status:
-            # Handle status transition side effects
-            if new_status == Patient.Status.CONSENT_GIVEN:
-                RecordingSession.objects.get_or_create(
-                    patient=instance,
-                    phase=RecordingSession.Phase.PRE_OP,
-                    session_number=1,
-                )
-            elif new_status == Patient.Status.POST_OP_STARTED:
-                RecordingSession.objects.get_or_create(
-                    patient=instance,
-                    phase=RecordingSession.Phase.POST_OP,
-                    session_number=1,
-                )
-
-            # Update dates if not set
-            now = timezone.now()
-            if new_status == Patient.Status.PRE_OP_DONE and not instance.pre_op_date:
-                instance.pre_op_date = now
-                instance.save(update_fields=['pre_op_date'])
-            elif new_status == Patient.Status.POST_OP_DONE and not instance.post_op_date:
-                instance.post_op_date = now
-                instance.save(update_fields=['post_op_date'])
-
-            # Trigger inference if appropriate
-            if new_status in (Patient.Status.PRE_OP_DONE, Patient.Status.POST_OP_DONE):
-                phase = 'PRE_OP' if new_status == Patient.Status.PRE_OP_DONE else 'POST_OP'
-                trigger_inference(instance, phase)
 
         return instance
 

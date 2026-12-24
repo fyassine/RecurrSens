@@ -9,9 +9,10 @@ from unittest import mock
 import requests
 from django.contrib.auth.models import User
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
-from patients import services
+from patients import schedule, services
 from patients.models import AudioFile, Patient, RecordingSession
 from patients.serializers import (
     PatientDetailSerializer,
@@ -222,46 +223,53 @@ class InferenceDispatchTest(_InferenceTestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def _record(self, phase, name):
-        return self._audio(services.get_active_session(self.patient, phase), name, phase=phase)
+    def _record(self, name):
+        visit = schedule.active_visit(Patient.objects.get(pk=self.patient.pk))
+        return self._audio(visit, name, phase=visit.phase)
+
+    def _advance(self):
+        # Inference is queued on commit.
+        with self.captureOnCommitCallbacks(execute=True):
+            self.patient = services.advance_patient_step(self.patient)
 
     def test_advance_through_pre_op_post_op_and_follow_up(self):
-        services.advance_patient_step(self.patient)
-        pre_key = self._record('PRE_OP', 'pre')
-        services.advance_patient_step(self.patient)
-        services.advance_patient_step(self.patient)
-        post_key = self._record('POST_OP', 'post')
-        services.advance_patient_step(self.patient)
+        self._advance()
+        pre_key = self._record('pre')
+        self._advance()
+        self._advance()
+        post_key = self._record('post')
+        self._advance()
 
-        self._session()
-        self.patient.status = Patient.Status.POST_OP_STARTED
-        self.patient.save()
-        follow_up_key = self._record('POST_OP', 'follow_up')
+        services.add_visit(self.patient, 'admin', 'FURTHER')
+        # Today's further visit comes before POD 2, planned for tomorrow.
+        self._advance()
+        follow_up_key = self._record('follow_up')
         self.prediction = 'HEALTHY'
-        services.advance_patient_step(self.patient)
+        self._advance()
 
         self.assertEqual(self._sent_keys()[::2], [[pre_key], [post_key], [follow_up_key]])
         self.assertEqual(
             list(
-                self.patient.sessions.order_by('phase', 'session_number').values_list(
-                    'prediction', flat=True
-                )
+                self.patient.sessions.exclude(visit_type='POD_2')
+                .order_by('phase', 'session_number')
+                .values_list('visit_type', 'prediction')
             ),
-            ['INFECTED', 'HEALTHY', 'INFECTED'],  # POST_OP 1, POST_OP 2, PRE_OP 1
+            [('POD_1', 'INFECTED'), ('FURTHER', 'HEALTHY'), ('PRE_OP', 'INFECTED')],
         )
         self.patient.refresh_from_db()
         self.assertEqual(self.patient.prediction_pre, 'TODO')
         self.assertEqual(self.patient.prediction_post, 'TODO')
 
-    def test_admin_status_patch(self):
+    def test_staff_completing_a_visit(self):
         session = self._session()
-        key = self._record('POST_OP', 'post')
+        key = self._audio(session, 'post')
         client = APIClient()
         client.force_authenticate(User.objects.create_superuser('admin', 'a@example.com', 'x'))
 
-        response = client.patch(
-            f'/api/patients/{self.patient.id}/', {'status': 'POST_OP_DONE'}, format='json'
-        )
+        with self.captureOnCommitCallbacks(execute=True):
+            response = client.post(
+                f'/api/patients/{self.patient.id}/sessions/{session.id}/complete/'
+            )
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self._sent_keys(), [[key]] * 2)
@@ -298,11 +306,14 @@ class SessionResultReadersTest(TestCase):
     def test_detail_names_the_active_post_op_session(self):
         # The details page only completes a visit after an admin upload if it
         # can tell which session is active.
-        field = 'current_post_op_session_number'
-        self.assertIsNone(PatientDetailSerializer(self.patient).data[field])
+        self.patient.status = 'POST_OP_STARTED'
+        self.patient.save()
+        self.assertIsNone(PatientDetailSerializer(self.patient).data['current_visit'])
         self._session('TODO')
-        self._session('TODO')
-        self.assertEqual(PatientDetailSerializer(self.patient).data[field], 2)
+        second = self._session('TODO')
+        RecordingSession.objects.filter(pk=second.pk).update(started_at=timezone.now())
+        data = PatientDetailSerializer(self.patient).data['current_visit']
+        self.assertEqual((data['id'], data['label']), (str(second.pk), 'Post-OP 2'))
 
     def test_failed_follow_up_does_not_hide_an_earlier_result(self):
         self._session('FAILED')

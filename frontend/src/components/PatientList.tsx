@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, type ReactNode } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ActionIcon,
@@ -21,8 +21,7 @@ import {
   Check,
   FileText,
   ExternalLink,
-  Lock,
-  Unlock,
+  CalendarPlus,
   MoreVertical,
   AlertTriangle,
   ChevronLeft,
@@ -30,9 +29,11 @@ import {
   ChevronUp,
   ChevronDown,
 } from 'lucide-react';
-import type { Patient, PatientStatus } from '../types';
-import { StatusBadge, PostOpSessionBadge } from './Badges';
-import { deletePatient, advancePatient, createSession, downloadPatientPdf } from '../api/client';
+import type { Patient } from '../types';
+import { StatusBadge, VisitBadge } from './Badges';
+import { ScheduleVisitDialog } from './VisitDialogs';
+import { isOpenState, isPreOpDone } from '../lib/visits';
+import { deletePatient, downloadPatientPdf } from '../api/client';
 import { runExport } from '../utils/runExport';
 import { formatDate, formatDateTime, NO_RECORDING_DATE } from '../utils';
 import ConfirmDialog from './ConfirmDialog';
@@ -92,8 +93,7 @@ export default function PatientList({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Patient | null>(null);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
-  const [unlocking, setUnlocking] = useState<string | null>(null);
-  const [creatingFollowUp, setCreatingFollowUp] = useState<string | null>(null);
+  const [scheduleFor, setScheduleFor] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
 
@@ -187,26 +187,6 @@ export default function PatientList({
     setBulkDeleteOpen(false);
     onSelectionChange(new Set());
     onRefresh();
-  };
-
-  const handleUnlock = async (patient: Patient) => {
-    setUnlocking(patient.id);
-    try {
-      await advancePatient(patient.id);
-      onRefresh();
-    } finally {
-      setUnlocking(null);
-    }
-  };
-
-  const handleCreateFollowUp = async (patient: Patient) => {
-    setCreatingFollowUp(patient.id);
-    try {
-      await createSession(patient.id, 'POST_OP');
-      onRefresh();
-    } finally {
-      setCreatingFollowUp(null);
-    }
   };
 
   if (loading) {
@@ -437,37 +417,19 @@ export default function PatientList({
                             <ExternalLink size={14} />
                           </ActionIcon>
                         </Tooltip>
-                        {p.status === 'PRE_OP_DONE' && (
-                          <Tooltip label="Für Post-OP freischalten">
+                        {isPreOpDone(p.status) && !p.deleted_at && !(p.current_visit && isOpenState(p.current_visit.state)) && (
+                          <Tooltip label="Termin planen">
                             <ActionIcon
-                              aria-label="Für Post-OP freischalten"
+                              aria-label="Termin planen"
                               size="sm"
                               variant="subtle"
-                              color="green"
-                              loading={unlocking === p.id}
+                              color="brand"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                handleUnlock(p);
+                                setScheduleFor(p.id);
                               }}
                             >
-                              <Unlock size={14} />
-                            </ActionIcon>
-                          </Tooltip>
-                        )}
-                        {p.status === 'POST_OP_DONE' && (
-                          <Tooltip label="Neue Post-OP Sitzung starten">
-                            <ActionIcon
-                              aria-label="Neue Post-OP Sitzung starten"
-                              size="sm"
-                              variant="subtle"
-                              color="cyan"
-                              loading={creatingFollowUp === p.id}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleCreateFollowUp(p);
-                              }}
-                            >
-                              <Unlock size={14} />
+                              <CalendarPlus size={14} />
                             </ActionIcon>
                           </Tooltip>
                         )}
@@ -587,6 +549,14 @@ export default function PatientList({
         </div>
       </div>
 
+      {scheduleFor && (
+        <ScheduleVisitDialog
+          patientId={scheduleFor}
+          onClose={() => setScheduleFor(null)}
+          onDone={onRefresh}
+        />
+      )}
+
       <ConfirmDialog
         open={deleteOpen}
         title="Patient löschen?"
@@ -614,22 +584,14 @@ export default function PatientList({
 }
 
 function PatientStatusCell({ patient }: { patient: Patient }) {
-  const { status, current_post_op_session_number: sessionNum } = patient;
-  const showLock = status === 'PRE_OP_DONE' || status === 'POST_OP_DONE';
-
-  let badge: ReactNode;
-  if (sessionNum != null && status === 'POST_OP_STARTED') {
-    badge = <PostOpSessionBadge sessionNumber={sessionNum} complete={false} />;
-  } else if (sessionNum != null && status === 'POST_OP_DONE') {
-    badge = <PostOpSessionBadge sessionNumber={sessionNum} complete />;
-  } else {
-    badge = <StatusBadge status={status as PatientStatus} />;
-  }
-
+  const visit = patient.current_visit;
   return (
     <span className="inline-flex items-center gap-2">
-      {badge}
-      {showLock && <Lock size={12} color="var(--app-warning)" aria-label="Gesperrt" />}
+      {visit ? (
+        <VisitBadge state={visit.state} label={visit.label} plannedDate={visit.planned_date} />
+      ) : (
+        <StatusBadge status={patient.status} />
+      )}
       {patient.deleted_at && (
         <span className="text-xs font-semibold text-[var(--app-danger)]">Gelöscht</span>
       )}

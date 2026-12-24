@@ -10,14 +10,16 @@ import math
 import os
 import struct
 import wave
+from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
 from django.utils import timezone
 
-from patients import services
+from patients import schedule, services
 from patients.models import AudioFile, Center, Patient, RecordingSession, UserProfile
 
 FAKE_PATIENTS = [
@@ -104,13 +106,19 @@ class Command(BaseCommand):
         )
 
         now = timezone.now()
+        new_patients = []
         for pseudonym, status in FAKE_PATIENTS:
-            Patient.objects.get_or_create(
+            patient, is_new = Patient.objects.get_or_create(
                 patient_id=pseudonym,
                 defaults={'status': status, 'center': center, 'pre_op_date': now},
             )
+            if is_new:
+                new_patients.append(patient)
 
         recordings = self._seed_recordings()
+
+        for patient in new_patients:
+            self._seed_visits(patient)
 
         self.stdout.write(
             self.style.SUCCESS(
@@ -119,15 +127,41 @@ class Command(BaseCommand):
             )
         )
 
+    def _seed_visits(self, patient) -> None:
+        """Bring a new fake patient's visits in line with its status."""
+        with transaction.atomic():
+            patient = services.lock_patient(patient.pk)
+            visit = schedule.ensure_pre_op_visit(patient)
+            if patient.status == Patient.Status.NEW:
+                return
+            visit.completed_at = timezone.now()
+            visit.save(update_fields=['completed_at'])
+            if patient.status == Patient.Status.PRE_OP_DONE:
+                schedule.schedule_next(patient, visit, done=timezone.localdate())
+                return
+            today = timezone.localdate()
+            RecordingSession.objects.filter(patient=patient, phase='POST_OP').update(
+                visit_type=RecordingSession.VisitType.POD_1,
+                planned_date=today,
+                window_start=today,
+                window_end=today + timedelta(days=1),
+                started_at=timezone.now(),
+            )
+
     def _seed_recordings(self) -> int:
         """Upload tiny WAV files to storage and create matching AudioFile rows."""
         created = 0
         for pseudonym, plan in FAKE_RECORDINGS.items():
             patient = Patient.objects.get(patient_id=pseudonym)
             for phase, number, exercise_ids in plan:
-                session, _ = RecordingSession.objects.get_or_create(
-                    patient=patient, phase=phase, session_number=number
-                )
+                with transaction.atomic():
+                    services.lock_patient(patient.pk)
+                    session, _ = RecordingSession.objects.get_or_create(
+                        patient=patient,
+                        phase=phase,
+                        session_number=number,
+                        defaults={'visit_type': 'PRE_OP' if phase == 'PRE_OP' else 'LEGACY'},
+                    )
                 folder = f'{"pre" if phase == "PRE_OP" else "post"}_{number}'
                 for i, exercise_id in enumerate(exercise_ids):
                     if AudioFile.objects.filter(

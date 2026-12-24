@@ -5,6 +5,7 @@ Tests cover all major endpoints, authentication, and business logic flows.
 
 from django.contrib.auth.models import User
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -307,27 +308,47 @@ class PatientPublicTest(BaseAPITest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data['status'], 'CONSENT_GIVEN')
 
+    def _patient_after_pod_7(self, patient_id):
+        patient = self.create_test_patient(patient_id, status='POST_OP_DONE')
+        RecordingSession.objects.create(
+            patient=patient,
+            phase='POST_OP',
+            session_number=1,
+            visit_type='POD_7',
+            completed_at=timezone.now(),
+        )
+        return patient
+
     def test_submit_feedback(self):
-        patient = self.create_test_patient('PUB-004')
+        patient = self._patient_after_pod_7('PUB-004')
         client = APIClient()
         response = client.post(
             f'/api/p/{patient.id}/feedback/',
             {
-                'phase': 'PRE_OP',
+                'phase': 'POST_OP',
                 'rating': 4,
                 'comment': 'Alles klar',
             },
         )
-        self.assertIn(response.status_code, [status.HTTP_200_OK, status.HTTP_201_CREATED])
-        self.assertEqual(PatientFeedback.objects.filter(patient=patient, phase='PRE_OP').count(), 1)
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(PatientFeedback.objects.filter(patient=patient, phase='POST_OP').count(), 1)
 
         # GET should indicate feedback exists
-        response = client.get(f'/api/p/{patient.id}/feedback/?phase=PRE_OP')
+        response = client.get(f'/api/p/{patient.id}/feedback/?phase=POST_OP')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertTrue(response.data['exists'])
 
+    def test_pre_op_feedback_is_refused(self):
+        patient = self._patient_after_pod_7('PUB-007')
+        response = APIClient().post(
+            f'/api/p/{patient.id}/feedback/', {'phase': 'PRE_OP', 'rating': 4}
+        )
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(response.data['code'], 'feedback_not_due')
+        self.assertFalse(PatientFeedback.objects.exists())
+
     def test_submit_feedback_skip(self):
-        patient = self.create_test_patient('PUB-005')
+        patient = self._patient_after_pod_7('PUB-005')
         client = APIClient()
         response = client.post(
             f'/api/p/{patient.id}/feedback/',
@@ -336,12 +357,13 @@ class PatientPublicTest(BaseAPITest):
                 'skipped': True,
             },
         )
-        self.assertIn(response.status_code, [status.HTTP_200_OK, status.HTTP_201_CREATED])
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         feedback = PatientFeedback.objects.get(patient=patient, phase='POST_OP')
         self.assertTrue(feedback.skipped)
 
     def test_skip_exercise(self):
         patient = self.create_test_patient('PUB-006')
+        RecordingSession.objects.create(patient=patient, phase='PRE_OP', session_number=1)
         client = APIClient()
         response = client.post(
             f'/api/p/{patient.id}/skips/',
@@ -397,24 +419,24 @@ class SessionCreationTest(BaseAPITest):
     """Tests for the recording session creation endpoint."""
 
     def test_create_postop_session(self):
-        patient = self.create_test_patient('SES-001')
+        patient = self.create_test_patient('SES-001', status='PRE_OP_DONE')
         response = self.client.post(
             f'/api/patients/{patient.id}/sessions/',
-            {'phase': 'POST_OP'},
+            {'visit_type': 'FURTHER'},
         )
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data['phase'], 'POST_OP')
         self.assertEqual(response.data['session_number'], 1)
 
     def test_create_multiple_sessions(self):
-        patient = self.create_test_patient('SES-002')
+        patient = self.create_test_patient('SES-002', status='PRE_OP_DONE')
         self.client.post(
             f'/api/patients/{patient.id}/sessions/',
-            {'phase': 'POST_OP'},
+            {'visit_type': 'FURTHER'},
         )
         response = self.client.post(
             f'/api/patients/{patient.id}/sessions/',
-            {'phase': 'POST_OP'},
+            {'visit_type': 'FURTHER'},
         )
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data['session_number'], 2)
@@ -686,7 +708,14 @@ class PatientActivityAPITest(BaseAPITest):
         """Submitting feedback creates/updates a PatientAuditLog entry."""
         from patients.models import PatientAuditLog
 
-        patient = self.create_test_patient('ACT-FEEDBACK-001', status='POST_OP_STARTED')
+        patient = self.create_test_patient('ACT-FEEDBACK-001', status='POST_OP_DONE')
+        RecordingSession.objects.create(
+            patient=patient,
+            phase='POST_OP',
+            session_number=1,
+            visit_type='POD_7',
+            completed_at=timezone.now(),
+        )
 
         response = self.client.post(
             f'/api/p/{patient.id}/feedback/',
@@ -768,7 +797,7 @@ class RecordingSessionVisitDateTest(BaseAPITest):
             event='Besuchsdatum bearbeitet',
         )
         self.assertEqual(logs.count(), 1)
-        self.assertIn('Follow-up 1', logs.first().detail)
+        self.assertIn('Post-OP 2', logs.first().detail)
 
     def test_update_visit_date_unknown_session_returns_404(self):
         import uuid
@@ -903,8 +932,11 @@ class AudioUploadSessionTargetingTest(BaseAPITest):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_upload_without_session_id_targets_active_session(self):
-        """No session_id → falls back to active-session resolution (existing behaviour)."""
+        """No session_id → the active visit, here the one already started."""
         from unittest.mock import patch as mock_patch
+
+        self.followup.started_at = timezone.now()
+        self.followup.save()
 
         with mock_patch('patients.services.upload_audio_to_s3'):
             response = self._upload()

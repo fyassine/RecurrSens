@@ -7,6 +7,8 @@ import type {
   Completeness,
   RecordingSession,
   Center,
+  PlannableVisitType,
+  StartVisitType,
 } from '../types';
 import type { RecordingDeviceInfo } from '../utils/deviceInfo';
 import type { RecordingAttempts } from '../utils/audioCapture';
@@ -209,11 +211,13 @@ export async function createPatient(
   patientId: string,
   startPostOp = false,
   center?: string,
+  startVisit?: StartVisitType,
 ): Promise<{ id: string; patient_id: string; center: string }> {
   const { data } = await api.post('/patients/', {
     patient_id: patientId,
     start_post_op: startPostOp,
     ...(center ? { center } : {}),
+    ...(startPostOp && startVisit ? { start_visit: startVisit } : {}),
   });
   return data;
 }
@@ -230,16 +234,36 @@ export async function deletePatient(id: string): Promise<void> {
   await api.delete(`/patients/${id}/`);
 }
 
-export async function advancePatient(id: string): Promise<PatientDetail> {
-  const { data } = await api.post(`/patients/${id}/advance/`);
-  return data;
-}
+export type VisitDates = {
+  planned_date?: string;
+  days_before?: number;
+  days_after?: number;
+};
 
 export async function createSession(
   patientId: string,
-  phase: 'PRE_OP' | 'POST_OP',
+  payload: VisitDates & { visit_type: PlannableVisitType },
 ): Promise<RecordingSession> {
-  const { data } = await api.post(`/patients/${patientId}/sessions/`, { phase });
+  const { data } = await api.post(`/patients/${patientId}/sessions/`, payload);
+  return data;
+}
+
+export async function rescheduleSession(
+  patientId: string,
+  sessionId: string,
+  payload: VisitDates & { planned_date: string },
+): Promise<RecordingSession> {
+  const { data } = await api.post(`/patients/${patientId}/sessions/${sessionId}/reschedule/`, payload);
+  return data;
+}
+
+export async function skipSession(patientId: string, sessionId: string): Promise<RecordingSession> {
+  const { data } = await api.post(`/patients/${patientId}/sessions/${sessionId}/skip/`);
+  return data;
+}
+
+export async function completeSession(patientId: string, sessionId: string): Promise<RecordingSession> {
+  const { data } = await api.post(`/patients/${patientId}/sessions/${sessionId}/complete/`);
   return data;
 }
 
@@ -281,8 +305,9 @@ export async function resolveAccessCode(code: string): Promise<string> {
   return data.token;
 }
 
-export async function advancePublicPatient(token: string): Promise<void> {
-  await publicApi.post(`/p/${token}/advance/`);
+export async function advancePublicPatient(token: string): Promise<PatientPublic> {
+  const { data } = await publicApi.post(`/p/${token}/advance/`);
+  return data;
 }
 
 export const ALLOWED_AUDIO_EXTENSIONS = [
@@ -410,6 +435,21 @@ export async function uploadAudioAsStaff(
   await api.post(`/p/${token}/audio/upload/`, formData);
 }
 
+/** 409: the patient link's state is outdated and has to be reloaded. */
+export function isConflict(err: unknown): boolean {
+  return (err as { response?: { status?: number } } | null)?.response?.status === 409;
+}
+
+/** Error text of a refused staff action: `{error}` or the first field error. */
+export function getActionError(err: unknown, fallback: string): string {
+  const data = (err as { response?: { data?: unknown } } | null)?.response?.data;
+  const fieldError =
+    data && typeof data === 'object'
+      ? Object.values(data).find((v): v is string[] => Array.isArray(v) && typeof v[0] === 'string')
+      : undefined;
+  return getApiError(err) ?? fieldError?.[0] ?? fallback;
+}
+
 /** The server's own error text (`{error: …}`), e.g. for a 409 on a filled slot. */
 export function getApiError(err: unknown): string | undefined {
   const message = (err as { response?: { data?: { error?: unknown } } } | null)?.response?.data?.error;
@@ -481,6 +521,7 @@ export async function submitFeedback(
 export type ExerciseSkipPayload = {
   phase: 'PRE_OP' | 'POST_OP';
   exercise_id: string;
+  session_id?: string;
   recording_attempts?: RecordingAttempts;
 };
 

@@ -2,21 +2,27 @@ import { Alert, Badge, Button, Card, Loader, Progress, Stack, Text, Title } from
 import { Timer, Volume2 } from 'lucide-react';
 import AudioRecorder from '../AudioRecorder';
 import { useExerciseSession, getMinDuration } from '../../hooks/useExerciseSession';
+import type { PatientPublic } from '../../types';
 
 export default function RecordingScreen({
   token,
   phase,
-  sessionNumber = 1,
+  title,
+  visitId,
   micStream,
   completedExerciseIds = [],
   onComplete,
+  onConflict,
 }: {
   token: string;
   phase: 'PRE_OP' | 'POST_OP';
-  sessionNumber?: number;
+  /** The server's name of the visit. */
+  title: string;
+  visitId?: string;
   micStream?: MediaStream | null;
   completedExerciseIds?: string[];
-  onComplete: () => void;
+  onComplete: (patient: PatientPublic) => void;
+  onConflict?: (message?: string) => void;
 }) {
   const {
     exercises,
@@ -28,6 +34,10 @@ export default function RecordingScreen({
     uploadError,
     qualityFailCount,
     completedCount,
+    allDone,
+    finish,
+    finishError,
+    isFinishing,
     handleRecordingComplete,
     handleRecordingError,
     handleRecordingReset,
@@ -37,7 +47,7 @@ export default function RecordingScreen({
     isLoading,
     isUploading,
     isSkipping,
-  } = useExerciseSession(token, phase, onComplete, completedExerciseIds);
+  } = useExerciseSession(token, phase, onComplete, completedExerciseIds, onConflict, visitId);
 
   if (isLoading) {
     return (
@@ -49,13 +59,25 @@ export default function RecordingScreen({
 
   if (!currentExercise) return null;
 
+  if (allDone) {
+    return (
+      <Card withBorder radius="md" maw={640} mx="auto" p="lg">
+        <Stack gap="md">
+          <Title order={4}>{title}</Title>
+          <Text>Alle Übungen sind aufgenommen. Bitte schließen Sie die Aufnahme ab.</Text>
+          {finishError && <Alert color="red">{finishError}</Alert>}
+          <Button size="lg" fullWidth onClick={finish} loading={isFinishing}>
+            Aufnahme abschließen
+          </Button>
+        </Stack>
+      </Card>
+    );
+  }
+
   const exampleUrl = currentExercise.example_audio_url;
   const totalExercises = exercises.length;
   const progressPct = totalExercises > 0 ? (completedCount / totalExercises) * 100 : 0;
   const showCannotDo = qualityFailCount >= 2 && !!audioQualityError;
-
-  const title =
-    phase === 'PRE_OP' ? 'Prä-OP Aufnahme' : `Post-OP ${sessionNumber} Aufnahme`;
 
   return (
     <Card withBorder radius="md" maw={640} mx="auto" p="lg">

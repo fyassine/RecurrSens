@@ -1,65 +1,73 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { Loader, Text } from '@mantine/core';
+import { Alert, Loader, Text } from '@mantine/core';
 import { motion, AnimatePresence } from 'motion/react';
 import { getPublicPatient } from '../api/client';
-import type { PatientStatus } from '../types';
+import type { PatientPublic } from '../types';
 import LandingScreen from '../components/wizard/LandingScreen';
 import RecordingScreen from '../components/wizard/RecordingScreen';
+import StartScreen from '../components/wizard/StartScreen';
 import WaitingScreen from '../components/wizard/WaitingScreen';
 import CompletedScreen from '../components/wizard/CompletedScreen';
 import FeedbackScreen from '../components/wizard/FeedbackScreen';
 
-type LocalStatus = PatientStatus | 'PRE_OP_FEEDBACK' | 'POST_OP_FEEDBACK';
+type Screen = 'FEEDBACK' | 'LANDING' | 'RECORDING' | 'START' | 'TOO_EARLY' | 'DONE';
+
+function screenFor(patient: PatientPublic, feedbackGiven: boolean): Screen {
+  const { status, visit } = patient;
+  if (patient.feedback_due && !feedbackGiven) return 'FEEDBACK';
+  if (status === 'NEW') return 'LANDING';
+  if (status === 'CONSENT_GIVEN') return 'RECORDING';
+  if (!visit) return 'DONE';
+  if (visit.state === 'TOO_EARLY') return 'TOO_EARLY';
+  return visit.started ? 'RECORDING' : 'START';
+}
 
 export default function PatientWizardPage() {
   const { token } = useParams<{ token: string }>();
-  const [status, setStatus] = useState<LocalStatus | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [patient, setPatient] = useState<PatientPublic | null>(null);
   const [error, setError] = useState('');
-  const [completedExerciseIdsPre, setCompletedExerciseIdsPre] = useState<string[]>([]);
-  const [completedExerciseIdsPost, setCompletedExerciseIdsPost] = useState<string[]>([]);
-  const [skippedExerciseIdsPre, setSkippedExerciseIdsPre] = useState<string[]>([]);
-  const [skippedExerciseIdsPost, setSkippedExerciseIdsPost] = useState<string[]>([]);
-  const [feedbackSubmittedPre, setFeedbackSubmittedPre] = useState(false);
-  const [feedbackSubmittedPost, setFeedbackSubmittedPost] = useState(false);
-  const [postOpSessionNumber, setPostOpSessionNumber] = useState<number>(1);
+  const [notice, setNotice] = useState('');
+  const [justFinished, setJustFinished] = useState(false);
+  // Skipping may fail to save; the form must not come back in this visit of the page.
+  const [feedbackGiven, setFeedbackGiven] = useState(false);
+  // Remounts the recorder after a refused request, so it starts from the server's state.
+  const [revision, setRevision] = useState(0);
+  // Every newer state wins over a reload that is still on its way.
+  const sequence = useRef(0);
 
   const [micStream, setMicStream] = useState<MediaStream | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
 
-  useEffect(() => {
-    if (!token) return;
-    let cancelled = false;
-    getPublicPatient(token)
-      .then((data) => {
-        if (cancelled) return;
-        setCompletedExerciseIdsPre(data.completed_exercise_ids_pre);
-        setCompletedExerciseIdsPost(data.completed_exercise_ids_post);
-        setSkippedExerciseIdsPre(data.skipped_exercise_ids_pre);
-        setSkippedExerciseIdsPost(data.skipped_exercise_ids_post);
-        setFeedbackSubmittedPre(data.feedback_submitted_pre);
-        setFeedbackSubmittedPost(data.feedback_submitted_post);
-        setPostOpSessionNumber(data.current_post_op_session_number ?? 1);
+  const screen = patient ? screenFor(patient, feedbackGiven) : null;
 
-        if (data.status === 'PRE_OP_DONE' && !data.feedback_submitted_pre) {
-          setStatus('PRE_OP_FEEDBACK');
-        } else if (data.status === 'POST_OP_DONE' && !data.feedback_submitted_post) {
-          setStatus('POST_OP_FEEDBACK');
-        } else {
-          setStatus(data.status);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setError('Patient nicht gefunden.');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
+  const apply = useCallback((data: PatientPublic) => {
+    sequence.current += 1;
+    setPatient(data);
+  }, []);
+
+  const reload = useCallback(async () => {
+    if (!token) return false;
+    const started = ++sequence.current;
+    const data = await getPublicPatient(token);
+    if (started === sequence.current) setPatient(data);
+    return true;
   }, [token]);
+
+  useEffect(() => {
+    reload()
+      .catch(() => setError('Patient nicht gefunden.'));
+  }, [reload]);
+
+  // A tab left open has to notice that the next visit has opened.
+  useEffect(() => {
+    if (screen === 'RECORDING') return;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') reload().catch(() => {});
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [screen, reload]);
 
   useEffect(() => {
     return () => {
@@ -67,13 +75,40 @@ export default function PatientWizardPage() {
     };
   }, []);
 
-  const handleLandingStart = (stream: MediaStream) => {
-    micStreamRef.current = stream;
-    setMicStream(stream);
-    setStatus('CONSENT_GIVEN');
+  const handleConflict = useCallback(
+    (message?: string) => {
+      setNotice(message ?? '');
+      reload()
+        .then(() => setRevision((r) => r + 1))
+        .catch(() => setNotice('Bitte laden Sie die Seite neu.'));
+    },
+    [reload],
+  );
+
+  const handleAdvanced = (data: PatientPublic) => {
+    setNotice('');
+    setJustFinished(false);
+    apply(data);
   };
 
-  if (loading) {
+  const handleFinished = (data: PatientPublic) => {
+    setNotice('');
+    setJustFinished(true);
+    apply(data);
+  };
+
+  const handleLandingStart = (stream: MediaStream, data: PatientPublic) => {
+    micStreamRef.current = stream;
+    setMicStream(stream);
+    handleAdvanced(data);
+  };
+
+  const handleFeedbackDone = useCallback(() => {
+    setFeedbackGiven(true);
+    reload().catch(() => {});
+  }, [reload]);
+
+  if (!patient && !error) {
     return (
       <div className="flex min-h-screen items-center justify-center">
         <Loader />
@@ -81,7 +116,7 @@ export default function PatientWizardPage() {
     );
   }
 
-  if (error || !token || !status) {
+  if (!token || !patient || !screen) {
     return (
       <div className="p-8 text-center">
         <Text c="red">{error || 'Unbekannter Fehler'}</Text>
@@ -89,70 +124,58 @@ export default function PatientWizardPage() {
     );
   }
 
-  const renderScreen = () => {
-    const preOpCompletedIds = [...completedExerciseIdsPre, ...skippedExerciseIdsPre];
-    const postOpCompletedIds = [...completedExerciseIdsPost, ...skippedExerciseIdsPost];
+  const { visit } = patient;
 
-    switch (status) {
-      case 'NEW':
-        return <LandingScreen token={token} onStart={handleLandingStart} />;
-      case 'CONSENT_GIVEN':
+  const renderScreen = () => {
+    switch (screen) {
+      case 'FEEDBACK':
+        return <FeedbackScreen token={token} phase="POST_OP" onComplete={handleFeedbackDone} />;
+      case 'LANDING':
+        return <LandingScreen token={token} onStart={handleLandingStart} onConflict={handleConflict} />;
+      case 'RECORDING':
         return (
           <RecordingScreen
+            key={revision}
             token={token}
-            phase="PRE_OP"
+            phase={visit?.phase ?? 'PRE_OP'}
+            title={visit?.label ?? 'Aufnahme'}
+            visitId={visit?.id}
             micStream={micStream}
-            completedExerciseIds={preOpCompletedIds}
-            onComplete={() => setStatus(feedbackSubmittedPre ? 'PRE_OP_DONE' : 'PRE_OP_FEEDBACK')}
+            completedExerciseIds={[
+              ...patient.completed_exercise_ids,
+              ...patient.skipped_exercise_ids,
+            ]}
+            onComplete={handleFinished}
+            onConflict={handleConflict}
           />
         );
-      case 'PRE_OP_FEEDBACK':
+      case 'START':
         return (
-          <FeedbackScreen
+          <StartScreen
             token={token}
-            phase="PRE_OP"
-            onComplete={() => {
-              setFeedbackSubmittedPre(true);
-              setStatus('PRE_OP_DONE');
-            }}
+            visit={visit!}
+            justFinished={justFinished}
+            onStarted={handleAdvanced}
+            onConflict={handleConflict}
           />
         );
-      case 'PRE_OP_DONE':
-        return <WaitingScreen />;
-      case 'POST_OP_STARTED':
-        return (
-          <RecordingScreen
-            token={token}
-            phase="POST_OP"
-            sessionNumber={postOpSessionNumber}
-            micStream={micStream}
-            completedExerciseIds={postOpCompletedIds}
-            onComplete={() => setStatus(feedbackSubmittedPost ? 'POST_OP_DONE' : 'POST_OP_FEEDBACK')}
-          />
-        );
-      case 'POST_OP_FEEDBACK':
-        return (
-          <FeedbackScreen
-            token={token}
-            phase="POST_OP"
-            onComplete={() => {
-              setFeedbackSubmittedPost(true);
-              setStatus('POST_OP_DONE');
-            }}
-          />
-        );
-      case 'POST_OP_DONE':
+      case 'TOO_EARLY':
+        return <WaitingScreen visit={visit!} justFinished={justFinished} />;
+      case 'DONE':
         return <CompletedScreen />;
-      default:
-        return <Text>Unbekannter Status: {status}</Text>;
     }
   };
 
   return (
     <div className="min-h-screen bg-[var(--mantine-color-body)] px-4 py-12">
+      {notice && (
+        <Alert color="yellow" maw={640} mx="auto" mb="md" withCloseButton onClose={() => setNotice('')}>
+          {notice}
+        </Alert>
+      )}
       <AnimatePresence mode="wait">
         <motion.div
-          key={status}
+          key={`${screen}-${visit?.id ?? ''}`}
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -8 }}
