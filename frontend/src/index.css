@@ -27,7 +27,7 @@
   --app-header-bg: #f5f7f9;
   --app-border: #dce2e8;
   --app-text: #202b38;
-  --app-text-secondary: #697586;
+  --app-text-secondary: #5d6878; /* >= 4.5:1 on --app-bg */
   --app-primary: #24558a;
   --app-success: #27834a;
   --app-warning: #b7791f;
@@ -36,7 +36,8 @@
 
 :root[data-mantine-color-scheme='light'] {
   --mantine-color-text: #202b38;
-  --mantine-color-dimmed: #697586;
+  --mantine-color-dimmed: #5d6878;
+  --mantine-color-placeholder: #697586;
   --mantine-color-default-border: #dce2e8;
 }
 
@@ -46,11 +47,33 @@
   --app-header-bg: #1f2b3d;
   --app-border: #2b3a4f;
   --app-text: #d4e0ee;
-  --app-text-secondary: #8397ae;
+  --app-text-secondary: #8fa3ba;
   --app-primary: #7aa3d2;
   --app-success: #4ade80;
   --app-warning: #e0b04f;
   --app-danger: #f08080;
+}
+
+/* Mantine in the navy palette instead of its neutral greys. `html` raises the
+   specificity above Mantine's own dark block, which may be injected later. */
+html:root[data-mantine-color-scheme='dark'] {
+  --mantine-color-dark-0: #d4e0ee;
+  --mantine-color-dark-1: #bccadb;
+  --mantine-color-dark-2: #8fa3ba;
+  --mantine-color-dark-3: #6b7f99;
+  --mantine-color-dark-4: #2b3a4f;
+  --mantine-color-dark-5: #27354a;
+  --mantine-color-dark-6: #1f2b3d;
+  --mantine-color-dark-7: #1a2433;
+  --mantine-color-dark-8: #141c28;
+  --mantine-color-dark-9: #0f1620;
+  --mantine-color-body: #1a2433;
+  --mantine-color-text: #d4e0ee;
+  --mantine-color-dimmed: #8fa3ba;
+  --mantine-color-placeholder: #8397ae;
+  --mantine-color-default: #1f2b3d;
+  --mantine-color-default-hover: #27354a;
+  --mantine-color-default-color: #d4e0ee;
   --mantine-color-default-border: #2b3a4f;
 }
 
@@ -91,6 +114,83 @@
   border-radius: 50%;
   background: var(--status-color, var(--app-text-secondary));
   flex-shrink: 0;
+}
+
+/* The dashboard. */
+.dashboard :focus-visible {
+  outline: 2px solid var(--app-primary);
+  outline-offset: 1px;
+}
+
+/* Week plan cards: hover or keyboard focus blurs the content, never the patient
+   ID, and shows the action over it. */
+.wp-action {
+  position: absolute;
+  inset-inline: 0;
+  top: calc(50% - 12px);
+  display: flex;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--app-primary);
+  color: var(--app-surface);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+}
+.wp-blur,
+.wp-action {
+  transition:
+    filter 120ms,
+    opacity 120ms;
+}
+.wp-card:hover .wp-blur,
+.wp-card:has(:focus-visible) .wp-blur {
+  filter: blur(3px);
+}
+.wp-card:hover .wp-action,
+.wp-card:has(:focus-visible) .wp-action {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none) {
+  /* Stacked in a board column, side by side in a full-width card: one height per width. */
+  .wp-meta {
+    height: auto;
+    gap: 4px;
+  }
+  .wp-action {
+    position: static;
+    height: 32px;
+    min-width: 32px;
+    padding: 0 8px;
+    border: 1px solid var(--app-primary);
+    background: transparent;
+    color: var(--app-primary);
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .wp-card .wp-blur {
+    filter: none;
+  }
+  @container (width < 700px) {
+    .wp-meta {
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wp-blur,
+  .wp-action {
+    transition: none;
+  }
 }
 
 @theme {

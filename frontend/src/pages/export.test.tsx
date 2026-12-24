@@ -51,7 +51,7 @@ async function downloadNew(reply: Reply) {
       </MemoryRouter>
     </AppDataContext.Provider>,
   );
-  fireEvent.click(await screen.findByRole('button', { name: 'Alle neuen Sprachproben herunterladen' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Neue Sprachproben herunterladen' }));
   await waitFor(() => expect(exportRequests).toHaveLength(1));
   expect(exportRequests[0].params).toEqual({ new: 1 });
 }

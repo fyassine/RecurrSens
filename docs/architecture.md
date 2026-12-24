@@ -382,7 +382,7 @@ The `useExerciseSession` hook orchestrates the recording session: it loads the e
 | Component | Description |
 | :--- | :--- |
 | `PatientList` | Sortable, filterable MUI data table with search, status / diagnosis / prediction filters |
-| `VisitTimeline` | Patients to release, upcoming and overdue visits of one center on the dashboard |
+| `WeekPlanLayout` | Dashboard: two-week plan of one center (patients to release, upcoming and overdue visits) above the patient table |
 | `CreatePatientDialog`| Modal dialog to create a new patient record |
 | `PatientAccessDialog`| Displays the patient access link and QR code |
 | `AudioRecorder` | Audio capture with waveform visualisation and quality checks |
