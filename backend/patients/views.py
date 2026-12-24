@@ -1365,6 +1365,49 @@ class CenterListView(generics.ListAPIView):
     pagination_class = None
 
 
+class TimelineView(APIView):
+    """
+    Open post-op visits of one center.
+
+    Query params (SUPER_ADMIN only, required): center=<uuid> or center=none for
+    patients without a center. Everyone else always gets their own center.
+    """
+
+    permission_classes = [HasDashboardRole]
+
+    def get(self, request):
+        if _get_role(request.user) == SUPER_ADMIN:
+            raw = request.query_params.get('center', '').strip()
+            if not raw:
+                return Response(
+                    {'error': 'Bitte wählen Sie ein Zentrum.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            center = None
+            if raw != 'none':
+                try:
+                    center = Center.objects.get(pk=uuid.UUID(raw))
+                except (Center.DoesNotExist, ValueError):
+                    return Response(
+                        {'error': 'Zentrum nicht gefunden.'},
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
+        else:
+            center = _get_center(request.user)
+            if center is None:
+                return Response(
+                    {'error': 'Ihrem Benutzerkonto ist kein Zentrum zugeordnet.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+        return Response(
+            {
+                'today': timezone.localdate().isoformat(),
+                'center': CenterSerializer(center).data if center else None,
+                'entries': schedule.timeline_entries(center),
+            }
+        )
+
+
 class MeView(APIView):
     """Return the current user's role and center info."""
 

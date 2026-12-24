@@ -131,6 +131,11 @@ urlpatterns = [
     # Current user info (JWT)
     # =========================================================================
     path(
+        'timeline/',
+        views.TimelineView.as_view(),
+        name='timeline',
+    ),
+    path(
         'me/',
         views.MeView.as_view(),
         name='me',
