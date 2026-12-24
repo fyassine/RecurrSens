@@ -48,6 +48,7 @@ import { formatDate, formatDateTime, NO_RECORDING_DATE } from '../utils';
 import type { Exercise, AudioFile as AudioFileType } from '../types';
 import PatientHistorySidebar from '../components/PatientHistorySidebar';
 import { AiResultPanel, LegacyAiResults } from '../components/AiResultPanel';
+import { useAppData } from '../context/AppDataContext';
 
 export default function PatientDetailsPage() {
   const { token } = useParams<{ token: string }>();
@@ -159,6 +160,8 @@ function PatientHeader({
   onUpdated: () => void;
   onBack: () => void;
 }) {
+  const { userRole } = useAppData();
+  const showCenter = userRole === 'SUPER_ADMIN';
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -292,7 +295,10 @@ function PatientHeader({
         </div>
       )}
 
-      <dl className="m-0 grid grid-cols-2 gap-x-6 gap-y-2 border-t border-[var(--app-border)] bg-[var(--app-header-bg)] px-4 py-2 md:grid-cols-4">
+      <dl className={`m-0 grid grid-cols-2 gap-x-6 gap-y-2 border-t border-[var(--app-border)] bg-[var(--app-header-bg)] px-4 py-2 ${showCenter ? 'md:grid-cols-5' : 'md:grid-cols-4'}`}>
+        {showCenter && (
+          <HeaderField label="Zentrum">{patient.center_name ?? patient.center_code ?? '–'}</HeaderField>
+        )}
         <HeaderField label="Erstellt am">
           {editing ? (
             <DateInput

@@ -56,6 +56,11 @@ const FOOTER_TEXT = { fontSize: '0.8125rem', lineHeight: 1.25 } as const;
 
 const PAGE_SIZE_OPTIONS = [5, 10, 25];
 
+// The center column shows the code and falls back to the name; sort by what is shown.
+function sortValue(patient: Patient, key: SortKey): unknown {
+  return key === 'center_code' ? (patient.center_code ?? patient.center_name) : patient[key];
+}
+
 export default function PatientList({
   patients,
   loading,
@@ -80,6 +85,7 @@ export default function PatientList({
   const navigate = useNavigate();
   const { userRole } = useAppData();
   const canDelete = userRole === 'SUPER_ADMIN';
+  const showCenter = userRole === 'SUPER_ADMIN';
   const canExport = userRole === 'SUPER_ADMIN';
   const [search, setSearch] = useState('');
   const [orderBy, setOrderBy] = useState<SortKey>('created_at');
@@ -103,7 +109,10 @@ export default function PatientList({
 
   const filtered = useMemo(() => {
     return patients.filter((p) => {
-      if (search && !p.patient_id.toLowerCase().includes(search.toLowerCase())) return false;
+      if (search) {
+        const haystack = [p.patient_id, ...(showCenter ? [p.center_code, p.center_name] : [])];
+        if (!haystack.some((v) => v?.toLowerCase().includes(search.toLowerCase()))) return false;
+      }
       switch (activeFilter) {
         case 'PRE_OP':
           return p.status === 'NEW' || p.status === 'CONSENT_GIVEN' || p.status === 'PRE_OP_DONE';
@@ -127,12 +136,12 @@ export default function PatientList({
           return true;
       }
     });
-  }, [patients, search, activeFilter, nowMs]);
+  }, [patients, search, activeFilter, nowMs, showCenter]);
 
   const sorted = useMemo(() => {
     return [...filtered].sort((a, b) => {
-      const aVal: unknown = a[orderBy];
-      const bVal: unknown = b[orderBy];
+      const aVal: unknown = sortValue(a, orderBy);
+      const bVal: unknown = sortValue(b, orderBy);
       if (aVal == null) return 1;
       if (bVal == null) return -1;
       if (aVal < bVal) return order === 'asc' ? -1 : 1;
@@ -246,7 +255,7 @@ export default function PatientList({
         <div className="flex flex-wrap items-center gap-3 border-b border-[var(--app-border)] px-3 py-2">
           <TextInput
             size="xs"
-            placeholder="Patienten-ID suchen…"
+            placeholder={showCenter ? 'Patienten-ID oder Zentrum suchen…' : 'Patienten-ID suchen…'}
             value={search}
             onChange={(e) => setSearch(e.currentTarget.value)}
             leftSection={<Search size={14} />}
@@ -311,6 +320,9 @@ export default function PatientList({
                 )}
                 {!canDelete && <Table.Th style={{ width: 40 }} />}
                 <SortHeader label="Patienten-ID" field="patient_id" orderBy={orderBy} order={order} onSort={handleSort} />
+                {showCenter && (
+                  <SortHeader label="Zentrum" field="center_code" orderBy={orderBy} order={order} onSort={handleSort} />
+                )}
                 <SortHeader label="Erstellt am" field="created_at" orderBy={orderBy} order={order} onSort={handleSort} />
                 <SortHeader label="Status" field="status" orderBy={orderBy} order={order} onSort={handleSort} />
                 <SortHeader label="Löschdatum" field="expires_at" orderBy={orderBy} order={order} onSort={handleSort} />
@@ -360,6 +372,13 @@ export default function PatientList({
                         )}
                       </span>
                     </Table.Td>
+                    {showCenter && (
+                      <Table.Td style={{ whiteSpace: 'nowrap' }}>
+                        <Tooltip label={p.center_name} disabled={!p.center_name}>
+                          <span>{p.center_code ?? p.center_name ?? '–'}</span>
+                        </Tooltip>
+                      </Table.Td>
+                    )}
                     <Table.Td className="tabular-nums" style={{ whiteSpace: 'nowrap' }}>{formatDate(p.created_at)}</Table.Td>
                     <Table.Td>
                       <PatientStatusCell patient={p} />
@@ -509,10 +528,10 @@ export default function PatientList({
               })}
               {paginated.length === 0 && (
                 <Table.Tr>
-                  <Table.Td colSpan={8} align="center" py="lg">
+                  <Table.Td colSpan={showCenter ? 9 : 8} align="center" py="lg">
                     <Text size="sm" c="dimmed">
                       {search
-                        ? `Kein Patient mit ID „${search}" gefunden.`
+                        ? `Kein Patient zu „${search}" gefunden.`
                         : activeFilter
                           ? 'Keine Patienten in dieser Kategorie.'
                           : 'Noch keine Patienten angelegt.'}

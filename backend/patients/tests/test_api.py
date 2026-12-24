@@ -10,6 +10,7 @@ from rest_framework.test import APIClient
 
 from patients.models import (
     AudioFile,
+    Center,
     Exercise,
     ExerciseSkip,
     Patient,
@@ -39,6 +40,8 @@ class BaseAPITest(TestCase):
         )
         self.token = response.data['access']
         self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.token}')
+
+        self.center = Center.objects.create(name='Testzentrum')
 
         # Create test exercises
         Exercise.objects.create(
@@ -95,6 +98,7 @@ class PatientCRUDTest(BaseAPITest):
             '/api/patients/',
             {
                 'patient_id': 'NEW-001',
+                'center': str(self.center.id),
             },
         )
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
@@ -106,6 +110,7 @@ class PatientCRUDTest(BaseAPITest):
             '/api/patients/',
             {
                 'patient_id': 'DUP-001',
+                'center': str(self.center.id),
             },
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
@@ -115,50 +120,7 @@ class PatientCRUDTest(BaseAPITest):
             '/api/patients/',
             {
                 'patient_id': '',
-            },
-        )
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-
-    def test_create_patient_auto_numbered(self):
-        self.create_test_patient('0019')
-        response = self.client.post(
-            '/api/patients/',
-            {
-                'patient_id': '',
-            },
-        )
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(response.data['patient_id'], '0020')
-
-    def test_create_patient_auto_numbered_skips_occupied(self):
-        self.create_test_patient('0019')
-        self.create_test_patient('0020')
-        response = self.client.post(
-            '/api/patients/',
-            {
-                'patient_id': '',
-            },
-        )
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(response.data['patient_id'], '0021')
-
-    def test_create_patient_auto_numbered_width_rollover(self):
-        self.create_test_patient('0099')
-        response = self.client.post(
-            '/api/patients/',
-            {
-                'patient_id': '',
-            },
-        )
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(response.data['patient_id'], '0100')
-
-    def test_create_patient_auto_numbered_blocked_by_non_numeric(self):
-        self.create_test_patient('ProbeLara2')
-        response = self.client.post(
-            '/api/patients/',
-            {
-                'patient_id': '',
+                'center': str(self.center.id),
             },
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

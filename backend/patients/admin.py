@@ -248,8 +248,9 @@ class ExerciseSkipAdmin(admin.ModelAdmin):
 
 @admin.register(Center)
 class CenterAdmin(admin.ModelAdmin):
-    list_display = ('name', 'created_at')
-    search_fields = ('name',)
+    list_display = ('name', 'code', 'created_at')
+    fields = ('name', 'code', 'id', 'created_at')
+    search_fields = ('name', 'code')
     readonly_fields = ('id', 'created_at')
 
 

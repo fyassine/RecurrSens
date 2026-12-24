@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import os
+import re
 import zipfile
 from datetime import date, datetime
 from pathlib import Path
@@ -26,12 +27,14 @@ from botocore.config import Config as BotocoreConfig
 from django.conf import settings
 from django.contrib.auth.models import update_last_login
 from django.core import signing
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
 from django.template.loader import render_to_string
 from django.utils import timezone
 from user_agents import parse as parse_ua
 from weasyprint import HTML
 
-from .models import Exercise, LoginHistory, Patient, RecordingSession
+from .models import Center, Exercise, LoginHistory, Patient, RecordingSession
 from .permissions import _get_center, _get_role
 
 logger = logging.getLogger(__name__)
@@ -211,22 +214,82 @@ def verify_audio_stream_token(file_id, token: str) -> bool:
 # =============================================================================
 
 
-def generate_next_patient_id() -> str | None:
+DUPLICATE_PATIENT_ID_MESSAGE = (
+    'Diese Patienten-ID ist nicht verfügbar. Bitte wählen Sie eine andere.'
+)
+MISSING_CENTER_CODE_MESSAGE = (
+    'Für dieses Zentrum ist noch kein Kürzel hinterlegt. Bitte geben Sie eine Patienten-ID '
+    'ein oder lassen Sie das Kürzel in der Verwaltung eintragen.'
+)
+
+
+def validate_manual_patient_id(patient_id: str, center, exclude_pk=None) -> None:
     """
-    Suggest the next patient_id by incrementing the most recently created
-    patient's ID, if that ID is a zero-padded numeric string (e.g. "0020").
-    Preserves the zero-padded width. Returns None if there are no patients
-    yet or the last patient_id isn't numeric — caller must then ask the user
-    to choose an ID manually.
+    Check an ID typed by a person, on creation or rename.
+
+    Raises ValidationError keyed on `patient_id` if it uses the prefix reserved
+    for another center's numbering or is already taken. The duplicate message is
+    the same for every case so it never says in which center an ID exists.
     """
-    last_patient = Patient.objects.first()  # default ordering: -created_at
-    if not last_patient or not last_patient.patient_id.isdigit():
-        return None
-    width = len(last_patient.patient_id)
-    candidate = int(last_patient.patient_id) + 1
-    while Patient.objects.filter(patient_id=str(candidate).zfill(width)).exists():
-        candidate += 1
-    return str(candidate).zfill(width)
+    other_codes = Center.objects.exclude(code=None)
+    if center is not None:
+        other_codes = other_codes.exclude(pk=center.pk)
+    for code in other_codes.values_list('code', flat=True):
+        if patient_id.startswith(f'{code}_'):
+            raise ValidationError(
+                {
+                    'patient_id': 'Dieses Präfix ist einem anderen Zentrum vorbehalten. '
+                    'Bitte wählen Sie eine andere Patienten-ID.'
+                }
+            )
+    if Patient.objects.filter(patient_id=patient_id).exclude(pk=exclude_pk).exists():
+        raise ValidationError({'patient_id': DUPLICATE_PATIENT_ID_MESSAGE})
+
+
+def _take_next_patient_id(center) -> str:
+    """Reserve the center's next `CODE_nnn`. Must run inside a transaction."""
+    # The row lock serialises concurrent creations within one center.
+    center = Center.objects.select_for_update().get(pk=center.pk)
+    if not center.code:
+        raise ValidationError({'patient_id': MISSING_CENTER_CODE_MESSAGE})
+    prefix = f'{center.code}_'
+    # All patients, soft-deleted and other centers' included: IDs are globally unique.
+    # More than 9 digits cannot be one of ours and would overflow the counter.
+    pattern = re.compile(rf'{re.escape(prefix)}([0-9]{{1,9}})')
+    existing = Patient.objects.filter(patient_id__startswith=prefix).values_list(
+        'patient_id', flat=True
+    )
+    numbers = [int(match[1]) for value in existing if (match := pattern.fullmatch(value))]
+    center.last_patient_number = max([center.last_patient_number, *numbers]) + 1
+    center.save(update_fields=['last_patient_number'])
+    return f'{prefix}{center.last_patient_number:03d}'
+
+
+def create_patient(center, patient_id: str = '', start_post_op: bool = False) -> Patient:
+    """
+    Create a patient in *center*, numbering it `CODE_nnn` if *patient_id* is blank.
+
+    Raises ValidationError keyed on `patient_id`.
+    """
+    patient_id = patient_id.strip()
+    with transaction.atomic():
+        if patient_id:
+            validate_manual_patient_id(patient_id, center)
+        else:
+            patient_id = _take_next_patient_id(center)
+
+        try:
+            with transaction.atomic():
+                patient = Patient.objects.create(patient_id=patient_id, center=center)
+        except IntegrityError:
+            # Lost a race against another entry of the same ID.
+            if Patient.objects.filter(patient_id=patient_id).exists():
+                raise ValidationError({'patient_id': DUPLICATE_PATIENT_ID_MESSAGE}) from None
+            raise
+
+        if start_post_op:
+            init_post_op_patient(patient)
+    return patient
 
 
 # =============================================================================
@@ -999,6 +1062,7 @@ def get_account_info(user, request) -> dict:
         'role': role,
         'center_id': str(center.id) if center else None,
         'center_name': center.name if center else None,
+        'center_code': center.code if center else None,
         'last_login': user.last_login,
         'current_session': {
             'ip_address': get_client_ip(request),

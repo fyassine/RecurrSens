@@ -6,6 +6,7 @@ import type {
   Exercise,
   Completeness,
   RecordingSession,
+  Center,
 } from '../types';
 import type { RecordingDeviceInfo } from '../utils/deviceInfo';
 import type { RecordingAttempts } from '../utils/audioCapture';
@@ -99,6 +100,7 @@ export type MeResponse = {
   role: UserRole;
   center_id: string | null;
   center_name: string | null;
+  center_code: string | null;
 };
 
 function decodeJwtPayload(token: string): Record<string, unknown> | null {
@@ -170,6 +172,7 @@ export type AccountInfo = {
   role: UserRole;
   center_id: string | null;
   center_name: string | null;
+  center_code: string | null;
   last_login: string | null;
   current_session: CurrentSessionInfo;
   login_history: LoginHistoryEntry[];
@@ -194,13 +197,21 @@ export async function getPatient(id: string): Promise<PatientDetail> {
   return data;
 }
 
+export async function getCenters(): Promise<Center[]> {
+  const { data } = await api.get('/centers/');
+  return data;
+}
+
+/** `center` is required for super admins and ignored for everyone else. */
 export async function createPatient(
   patientId: string,
   startPostOp = false,
-): Promise<PatientDetail> {
+  center?: string,
+): Promise<{ id: string; patient_id: string; center: string }> {
   const { data } = await api.post('/patients/', {
     patient_id: patientId,
     start_post_op: startPostOp,
+    ...(center ? { center } : {}),
   });
   return data;
 }

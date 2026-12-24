@@ -1,12 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import axios from 'axios';
-import { Alert, Button, Checkbox, Group, Modal, Stack, Text, TextInput } from '@mantine/core';
+import { Alert, Button, Checkbox, Group, Modal, Select, Stack, Text, TextInput } from '@mantine/core';
 import { Plus, CheckCircle2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { createPatient } from '../api/client';
+import { createPatient, getCenters } from '../api/client';
+import { useAppData } from '../context/AppDataContext';
+import type { Center } from '../types';
 import PatientAccessOptions from './PatientAccessOptions';
 
 type ApiErrorData = {
+  center?: string[];
   patient_id?: string[];
   detail?: string;
 };
@@ -25,6 +28,39 @@ export default function CreatePatientDialog({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [created, setCreated] = useState<{ id: string; patient_id: string } | null>(null);
+  const [centers, setCenters] = useState<Center[]>([]);
+  const [centerId, setCenterId] = useState<string | null>(null);
+  const [centersError, setCentersError] = useState('');
+  const { userRole, centerCode } = useAppData();
+  const isSuperAdmin = userRole === 'SUPER_ADMIN';
+
+  useEffect(() => {
+    if (!open || !isSuperAdmin) return;
+    let cancelled = false;
+    getCenters()
+      .then((data) => {
+        if (cancelled) return;
+        setCentersError('');
+        setCenters(data);
+        if (data.length === 1) setCenterId(data[0].id);
+      })
+      .catch(() => {
+        if (!cancelled) setCentersError('Zentren konnten nicht geladen werden. Bitte öffnen Sie den Dialog erneut.');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isSuperAdmin]);
+
+  // Code that numbers this patient: the chosen center's, or the user's own.
+  const code = isSuperAdmin ? (centers.find((c) => c.id === centerId)?.code ?? null) : centerCode;
+  // Center users of a center with a code never enter an ID themselves.
+  const showIdField = isSuperAdmin || !code;
+  const idRequired = !code && (!isSuperAdmin || centerId !== null);
+
+  let idHint: string | undefined;
+  if (code) idHint = `Leer lassen: Die nächste ID wie ${code}_… wird automatisch vergeben.`;
+  else if (idRequired) idHint = 'Erforderlich, da für das Zentrum kein Kürzel hinterlegt ist.';
 
   const handleClose = () => {
     setOpen(false);
@@ -34,15 +70,26 @@ export default function CreatePatientDialog({
       setStartPostOp(false);
       setError('');
       setCreated(null);
+      setCenterId(null);
+      setCentersError('');
     }, 300);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    if (isSuperAdmin && !centerId) {
+      setError('Bitte wählen Sie ein Zentrum.');
+      return;
+    }
+    const manualId = showIdField ? patientId.trim() : '';
+    if (idRequired && !manualId) {
+      setError('Bitte geben Sie eine Patienten-ID ein.');
+      return;
+    }
     setLoading(true);
     try {
-      const patient = await createPatient(patientId, startPostOp);
+      const patient = await createPatient(manualId, startPostOp, centerId ?? undefined);
       setCreated({ id: patient.id, patient_id: patient.patient_id });
       setStep(2);
       onCreated();
@@ -50,7 +97,8 @@ export default function CreatePatientDialog({
       const data = axios.isAxiosError(err)
         ? (err.response?.data as ApiErrorData | undefined)
         : undefined;
-      const detail = data?.patient_id?.[0] ?? data?.detail ?? 'Fehler beim Erstellen.';
+      const detail =
+        data?.center?.[0] ?? data?.patient_id?.[0] ?? data?.detail ?? 'Fehler beim Erstellen.';
       setError(detail);
     } finally {
       setLoading(false);
@@ -87,17 +135,34 @@ export default function CreatePatientDialog({
             >
               <Stack gap="md">
                 <Text size="sm" c="dimmed">
-                  Geben Sie die interne Patienten-ID ein, um einen neuen sicheren Token zu generieren.
-                  Leer lassen für automatische Nummerierung.
+                  {showIdField
+                    ? 'Geben Sie die interne Patienten-ID ein, um einen neuen sicheren Token zu generieren.'
+                    : `Die Patienten-ID wird automatisch vergeben (${code}_…).`}
                 </Text>
+                {centersError && <Alert color="red" variant="light">{centersError}</Alert>}
                 {error && <Alert color="red" variant="light">{error}</Alert>}
-                <TextInput
-                  label="Patienten-ID"
-                  placeholder="z.B. 0021 (optional)"
-                  autoFocus
-                  value={patientId}
-                  onChange={(e) => setPatientId(e.currentTarget.value)}
-                />
+                {isSuperAdmin && (
+                  <Select
+                    label="Zentrum"
+                    placeholder="Zentrum wählen"
+                    required
+                    allowDeselect={false}
+                    data={centers.map((c) => ({ value: c.id, label: c.name }))}
+                    value={centerId}
+                    onChange={setCenterId}
+                  />
+                )}
+                {showIdField && (
+                  <TextInput
+                    label="Patienten-ID"
+                    placeholder={idRequired ? 'z.B. 0021' : 'z.B. 0021 (optional)'}
+                    description={idHint}
+                    withAsterisk={idRequired}
+                    autoFocus
+                    value={patientId}
+                    onChange={(e) => setPatientId(e.currentTarget.value)}
+                  />
+                )}
                 <Checkbox
                   id="start-post-op-checkbox"
                   label="Patient ist bereits postoperativ"

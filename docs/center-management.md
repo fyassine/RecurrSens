@@ -25,9 +25,22 @@ Navigate to **http://recurrsens.eu/admin/** and log in with your superuser accou
 
 1. In the sidebar click **Patienten → Zentren → Zentrum hinzufügen**
 2. Enter the center name (e.g. `MRI`, `Uniklinikum Leipzig`)
-3. Click **Speichern**
+3. Optionally enter a **Kürzel** (see below)
+4. Click **Speichern**
 
 > The center name is used as the display label everywhere and must be unique.
+
+### Center codes and patient numbering
+
+The **Kürzel** is 2–10 characters, `A–Z` and `0–9` only (input is upper-cased), and unique.
+
+- **With a code**, patients are numbered automatically: `MRI_001`, `MRI_002`, …. CENTER_USERs of that center cannot type their own ID. A SUPER_ADMIN may still enter one by hand.
+- **Without a code**, every patient ID has to be entered by hand.
+- A number is never reused, also not after a patient has been deleted. Numbering continues after the highest existing `CODE_<number>` ID.
+- Hand-typed IDs must not start with another center's `CODE_`.
+- Changing or adding a code never renames existing patients.
+
+Migration `0017` sets the code `MRI` on the center named exactly `MRI`; all other centers start without one.
 
 ---
 

@@ -32,3 +32,25 @@ This document shows where each service can be accessed in development and produc
 
 - In production, PostgreSQL, Redis, and MinIO are internal-only services by design. See [docs/server.md](server.md).
 - If you add Swagger/ReDoc later, include those URLs in this table as additional rows.
+
+## Dashboard API (JWT)
+
+Full route list: [backend/patients/urls.py](../backend/patients/urls.py). Behaviour that is not obvious from the routes:
+
+### Centers and patient creation
+
+| Request | Who | Notes |
+|---|---|---|
+| `GET /api/centers/` | SUPER_ADMIN | `[{"id", "name", "code"}]`, `code` may be `null` |
+| `POST /api/patients/` | all dashboard users | Body: `patient_id` (optional), `start_post_op`, and `center` (uuid). Returns `id`, `patient_id`, `center` |
+| `GET /api/patients/`, `GET /api/patients/{id}/` | | Include `center`, `center_name`, `center_code` |
+| `GET /api/me/`, `GET /api/me/account/` | | Include `center_code` |
+
+Rules for `POST /api/patients/`:
+
+- SUPER_ADMIN must send `center` (otherwise `400` on `center`) and may send a manual `patient_id`.
+- Other users always create in their own center; a sent `center` is ignored. Without a center on the profile: `403`.
+- A blank `patient_id` is numbered `CODE_nnn`; if the center has no code: `400` on `patient_id`.
+- CENTER_USER of a center with a code must leave `patient_id` blank (`400` otherwise).
+- A manual ID (also when renaming through `PATCH`) must not start with another center's `CODE_`.
+- A taken ID always returns the same message, whichever center holds it: `Diese Patienten-ID ist nicht verfügbar. Bitte wählen Sie eine andere.`
