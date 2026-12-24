@@ -123,10 +123,18 @@ export interface TimelineEntry {
   state: 'PLANNED' | 'OPEN' | 'OVERDUE';
 }
 
+export interface ReleaseEntry {
+  patient: string;
+  patient_id: string;
+  patient_number: string | null;
+  pre_op_date: string | null;
+}
+
 export interface Timeline {
   today: string;
   center: Center | null;
   entries: TimelineEntry[];
+  to_release: ReleaseEntry[];
 }
 
 export interface AudioFile {

@@ -186,7 +186,7 @@ Each `RecordingSession` is one visit. The rules live in `patients/schedule.py`. 
 | Weitere Aufnahme n | staff add it | chosen by staff | -1 / +2 days, adjustable |
 | Post-OP n (`LEGACY`) | before the schedule existed | none | always open |
 
-* **Release:** nobody enters a surgery date. After pre-op nothing is planned and the patient waits for the operation (`waiting_for_surgery`). "Post-OP freischalten" makes today POD 1 and plans POD 2 and POD 7. It is offered while nothing was recorded after the operation (`schedule.can_release`); an empty undated visit from before the schedule is skipped by it. The surgery date shown to staff is derived: the first POD visit minus its number of days.
+* **Release:** nobody enters a surgery date. After pre-op nothing is planned and the patient waits for the operation (`waiting_for_surgery`). "Post-OP freischalten" makes today POD 1 and plans POD 2 and POD 7. It is offered while nothing was recorded after the operation (`schedule.can_release`); an empty undated visit from before the schedule is skipped by it. The dashboard's "Termine" panel reminds staff of these patients ("Freizuschalten"), one release button each. The surgery date shown to staff is derived: the first POD visit minus its number of days.
 * **Recordings correct the plan** (`schedule.plan_following`): POD 2 and POD 7 count from the day POD 1 was really recorded, and never open on the day of the POD visit before them. Visits already started, or whose date staff set (`date_fixed`), do not move.
 * **Active visit** (`schedule.active_visit`, the only place that decides): the started one, else the open one with the earliest planned day. Recordings, skips and completion from the patient link go only there. The AI gets the id of exactly the completed visit.
 * **Too early:** the patient link is refused. **Too late:** recording stays possible; the visit is marked late.
@@ -233,7 +233,7 @@ Access tokens expire after 2 hours; refresh tokens after 7 days and are rotated 
 | POST | `/api/patients/{id}/release-post-op/` | Release post-op: today is POD 1 |
 | POST | `/api/patients/{id}/sessions/` | Plan a visit |
 | POST | `/api/patients/{id}/sessions/{sid}/reschedule/`, `skip/`, `complete/` | Move, skip or complete a visit |
-| GET | `/api/timeline/` | Open visits of one center |
+| GET | `/api/timeline/` | Open visits and pending releases of one center |
 | GET | `/api/patients/{id}/completeness/`| Check data completeness |
 | GET | `/api/patients/{id}/pdf/` | Download QR-code PDF |
 | GET | `/api/export/` | Export CSV + audio ZIP |
@@ -382,7 +382,7 @@ The `useExerciseSession` hook orchestrates the recording session: it loads the e
 | Component | Description |
 | :--- | :--- |
 | `PatientList` | Sortable, filterable MUI data table with search, status / diagnosis / prediction filters |
-| `VisitTimeline` | Upcoming and overdue visits of one center on the dashboard |
+| `VisitTimeline` | Patients to release, upcoming and overdue visits of one center on the dashboard |
 | `CreatePatientDialog`| Modal dialog to create a new patient record |
 | `PatientAccessDialog`| Displays the patient access link and QR code |
 | `AudioRecorder` | Audio capture with waveform visualisation and quality checks |

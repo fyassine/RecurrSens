@@ -204,7 +204,7 @@ export default function DashboardPage() {
         </Alert>
       )}
 
-      <VisitTimeline patients={patients} refreshKey={timelineVersion} />
+      <VisitTimeline patients={patients} refreshKey={timelineVersion} onChanged={handleChanged} />
 
       {/* Compact summary strip (also acts as filter) */}
       <div className="section mb-3 flex flex-wrap" role="group" aria-label="Filter nach Status">

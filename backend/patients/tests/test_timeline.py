@@ -1,13 +1,13 @@
-"""GET /api/timeline/: open post-op visits of one center."""
+"""GET /api/timeline/: open post-op visits and pending releases of one center."""
 
 from datetime import date
-from unittest import mock
 
 from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIClient
 
 from patients import services
-from patients.models import Patient
+from patients.models import Patient, RecordingSession
 
 from .test_schedule import _Base
 
@@ -85,16 +85,61 @@ class TimelineTest(_Base):
         self.assertEqual(nobody.get(URL + f'?center={self.center.pk}').status_code, 403)
         self.assertEqual(APIClient().get(URL).status_code, 401)
 
+    def _pre_op_done(self, center=None, patient_id=''):
+        patient = services.create_patient(center or self.center, patient_id)
+        self.assertEqual(self.advance(patient).status_code, 200)
+        for exercise_id in ('a_n', 'i_n'):
+            self.assertEqual(
+                self.upload(exercise_id=exercise_id, patient=patient).status_code, 201
+            )
+        self.assertEqual(self.advance(patient).status_code, 200)
+        return patient
+
+    def test_to_release(self):
+        legacy = Patient.objects.create(
+            center=self.center, patient_id='legacy', status='PRE_OP_DONE'
+        )
+        RecordingSession.objects.create(
+            patient=legacy, phase='POST_OP', visit_type='LEGACY', session_number=1
+        )
+        second = self._pre_op_done()  # AA_002, 11 January
+        self.clock.day(12, hour=0, minute=30)  # still the 11th in UTC
+        third = self._pre_op_done()
+        services.create_patient(self.center)  # pre-op not done
+        self._post_op()  # already released
+        deleted = self._pre_op_done()
+        Patient.objects.filter(pk=deleted.pk).update(deleted_at=self.clock.now)
+        self._pre_op_done(self.other_center)
+
+        rows = self.staff.get(URL).data['to_release']
+        self.assertEqual(
+            [(r['patient_id'], r['patient_number'], r['pre_op_date']) for r in rows],
+            [
+                ('AA_002', '002', '2027-01-11'),
+                (third.patient_id, third.patient_id[3:], '2027-01-12'),
+                ('legacy', None, None),
+            ],
+        )
+        self.assertEqual(rows[0]['patient'], str(second.pk))
+
+        self.release(13, patient=second)
+        data = self.staff.get(URL).data
+        self.assertNotIn('AA_002', [r['patient_id'] for r in data['to_release']])
+        self.assertIn(str(second.pk), [e['patient'] for e in data['entries']])
+
     def test_queries_do_not_grow_with_entries(self):
         def queries():
-            with mock.patch.object(connection, 'force_debug_cursor', True):
-                start = len(connection.queries_log)
+            with CaptureQueriesContext(connection) as captured:
                 self.assertEqual(self.staff.get(URL).status_code, 200)
-                return len(connection.queries_log) - start
+            return len(captured)
 
         self._post_op()
+        self._pre_op_done()
         queries()
         before = queries()
         for _ in range(4):
             services.add_visit(self._post_op(), 'x', 'FURTHER')
+            self._pre_op_done()
+        self.assertEqual(len(self.staff.get(URL).data['to_release']), 5)
+        self.assertGreater(before, 0)
         self.assertEqual(queries(), before)

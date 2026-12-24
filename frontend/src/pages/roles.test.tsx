@@ -19,7 +19,7 @@ vi.mock('../api/client', async (importOriginal) => ({
   ]),
   uploadAudioAsStaff: vi.fn(),
   getCenters: vi.fn().mockResolvedValue([]),
-  getTimeline: vi.fn().mockResolvedValue({ today: '2026-01-01', center: null, entries: [] }),
+  getTimeline: vi.fn().mockResolvedValue({ today: '2026-01-01', center: null, entries: [], to_release: [] }),
 }));
 vi.mock('../components/PatientHistorySidebar', () => ({ default: () => null }));
 vi.mock('../components/AudioPlayer', () => ({ AudioPlayer: () => null }));

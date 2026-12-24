@@ -1414,6 +1414,7 @@ class TimelineView(APIView):
                 'today': timezone.localdate().isoformat(),
                 'center': CenterSerializer(center).data if center else None,
                 'entries': schedule.timeline_entries(center),
+                'to_release': schedule.release_entries(center),
             }
         )
 

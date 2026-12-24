@@ -169,7 +169,7 @@ def timeline_entries(center) -> list:
         .prefetch_related('patient__sessions')
         .order_by('planned_date', 'patient__patient_id', 'session_number')
     )
-    number = re.compile(rf'{re.escape(center.code)}_([0-9]+)') if center and center.code else None
+    number_of = _number_parser(center)
     today = timezone.localdate()
     labels: dict = {}
     entries = []
@@ -177,13 +177,12 @@ def timeline_entries(center) -> list:
         patient = visit.patient
         if visit.pk not in labels:
             labels.update(visit_labels(patient.sessions.all()))
-        match = number.fullmatch(patient.patient_id) if number else None
         entries.append(
             {
                 'session_id': str(visit.pk),
                 'patient': str(patient.pk),
                 'patient_id': patient.patient_id,
-                'patient_number': match[1] if match else None,
+                'patient_number': number_of(patient.patient_id),
                 'visit_type': visit.visit_type,
                 'label': labels[visit.pk],
                 'planned_date': visit.planned_date.isoformat(),
@@ -193,6 +192,47 @@ def timeline_entries(center) -> list:
             }
         )
     return entries
+
+
+def release_entries(center) -> list:
+    """Patients of one center (None: without a center) whose post-op can be released."""
+    patients = (
+        Patient.objects.filter(deleted_at__isnull=True, center=center)
+        .exclude(status__in=BEFORE_PRE_OP_DONE)
+        .prefetch_related('sessions', 'audio_files', 'exercise_skips')
+    )
+    number_of = _number_parser(center)
+    entries = []
+    for patient in patients:
+        sessions = patient.sessions.all()
+        if not can_release(patient, sessions):
+            continue
+        visit = last_completed_visit(sessions, PRE_OP)
+        done = visit.completed_at if visit else patient.pre_op_date
+        entries.append(
+            {
+                'patient': str(patient.pk),
+                'patient_id': patient.patient_id,
+                'patient_number': number_of(patient.patient_id),
+                'pre_op_date': _iso(timezone.localdate(done) if done else None),
+            }
+        )
+    # Longest waiting first, unknown dates last.
+    entries.sort(
+        key=lambda e: (e['pre_op_date'] is None, e['pre_op_date'] or '', e['patient_id'])
+    )
+    return entries
+
+
+def _number_parser(center):
+    """Maps a patient_id to its number within the center's code, else None."""
+    pattern = re.compile(rf'{re.escape(center.code)}_([0-9]+)') if center and center.code else None
+
+    def number_of(patient_id):
+        match = pattern.fullmatch(patient_id) if pattern else None
+        return match[1] if match else None
+
+    return number_of
 
 
 def _iso(day):

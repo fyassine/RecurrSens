@@ -18,7 +18,7 @@ let DashboardPage: typeof import('./DashboardPage').default;
 beforeAll(async () => {
   axios.defaults.adapter = async (config) => {
     let reply: Reply = { status: 200, data: [] };
-    if (config.url === '/timeline/') reply = { status: 200, data: { today: '2026-01-01', center: null, entries: [] } };
+    if (config.url === '/timeline/') reply = { status: 200, data: { today: '2026-01-01', center: null, entries: [], to_release: [] } };
     if (config.url === '/export/') {
       exportRequests.push(config);
       reply = exportReply;

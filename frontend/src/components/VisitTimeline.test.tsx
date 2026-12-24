@@ -5,7 +5,7 @@ import { renderWithProviders } from '../test/render';
 import { appData } from '../test/appData';
 import { entry } from '../test/visits';
 import { AppDataContext } from '../context/AppDataContext';
-import { getCenters, getTimeline, type UserRole } from '../api/client';
+import { getCenters, getTimeline, releasePostOp, type UserRole } from '../api/client';
 import type { Patient, Timeline } from '../types';
 import VisitTimeline from './VisitTimeline';
 
@@ -13,13 +13,27 @@ vi.mock('../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/client')>()),
   getCenters: vi.fn(),
   getTimeline: vi.fn(),
+  releasePostOp: vi.fn(),
 }));
 
-const timeline = (entries: Timeline['entries']): Timeline => ({
+const timeline = (
+  entries: Timeline['entries'],
+  to_release: Timeline['to_release'] = [],
+): Timeline => ({
   today: '2026-12-24',
   center: null,
   entries,
+  to_release,
 });
+
+const waiting = (n: number, pre_op_date: string | null): Timeline['to_release'][number] => ({
+  patient: `p${n}`,
+  patient_id: `MRI_00${n}`,
+  patient_number: `00${n}`,
+  pre_op_date,
+});
+
+const onChanged = vi.fn();
 
 function Location() {
   return <p>at {useLocation().pathname}</p>;
@@ -30,7 +44,7 @@ function show(role: UserRole, patients: Partial<Patient>[] = []) {
     <AppDataContext.Provider value={appData(role)}>
       <MemoryRouter>
         <Routes>
-          <Route path="/" element={<VisitTimeline patients={patients as Patient[]} />} />
+          <Route path="/" element={<VisitTimeline patients={patients as Patient[]} onChanged={onChanged} />} />
           <Route path="*" element={<Location />} />
         </Routes>
       </MemoryRouter>
@@ -108,6 +122,36 @@ describe('VisitTimeline', () => {
     expect(await screen.findByText('Überfällig (1)')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /POD 1 001 · seit 3 Tagen/ })).toBeInTheDocument();
     expect(screen.queryByTestId('timeline-buffer')).not.toBeInTheDocument();
+  });
+
+  it('lists patients to release with the age of their pre-op', async () => {
+    vi.mocked(getTimeline).mockResolvedValue(
+      timeline([], [waiting(1, '2026-12-21'), waiting(2, '2026-12-23'), waiting(3, '2026-12-24'), waiting(4, null)]),
+    );
+    show('CENTER_USER');
+    expect(await screen.findByText('Freizuschalten (4)')).toBeInTheDocument();
+    for (const name of ['001 · Prä-OP vor 3 Tagen', '002 · Prä-OP vor 1 Tag', '003 · Prä-OP heute', '004']) {
+      expect(screen.getByRole('button', { name })).toBeInTheDocument();
+    }
+    // One release button per patient and no bulk action.
+    expect(screen.getAllByRole('button', { name: /freischalten/i })).toHaveLength(4);
+    expect(screen.queryByRole('button', { name: /alle/i })).not.toBeInTheDocument();
+    expect(screen.queryByText('Keine offenen Termine geplant.')).not.toBeInTheDocument();
+    expect(screen.queryByText(/heute \d/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '004' }));
+    expect(screen.getByText('at /details/p4')).toBeInTheDocument();
+  });
+
+  it('releases one patient after confirmation and reports the change', async () => {
+    vi.mocked(getTimeline).mockResolvedValue(timeline([], [waiting(1, null), waiting(2, null)]));
+    vi.mocked(releasePostOp).mockResolvedValue(undefined as never);
+    show('CENTER_USER');
+    fireEvent.click(await screen.findByRole('button', { name: 'Post-OP für MRI_002 freischalten' }));
+    expect(await screen.findByText('Post-OP für MRI_002 freischalten?')).toBeInTheDocument();
+    expect(releasePostOp).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Freischalten' }));
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(releasePostOp).toHaveBeenCalledExactlyOnceWith('p2');
   });
 
   it('shows the server error', async () => {

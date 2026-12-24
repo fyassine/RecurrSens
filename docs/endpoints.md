@@ -78,7 +78,7 @@ Rules: [architecture.md, Visit Schedule](architecture.md#511a-visit-schedule). D
 
 All return the session, with `label` (the visit name to display), `state` (`PLANNED`, `OPEN`, `OVERDUE`, `COMPLETED`, `SKIPPED`) and `is_late`. A refused action answers `400` `{"error": …}`. Patients carry `current_visit`: the active visit, else the last completed one. `PATCH /api/patients/{id}/` with a different `status` answers `400`.
 
-`GET /api/timeline/?center=<uuid>|none` returns `{"today", "center", "entries"}` with the open, planned post-op visits, ordered by date. SUPER_ADMIN must send `center` (`400` otherwise; `none` = patients without a center). Everyone else gets their own center whatever they send.
+`GET /api/timeline/?center=<uuid>|none` returns `{"today", "center", "entries", "to_release"}`: `entries` are the open, planned post-op visits, ordered by date; `to_release` lists the patients whose post-op can be released (`patient`, `patient_id`, `patient_number`, `pre_op_date`), oldest pre-op first, unknown dates last. SUPER_ADMIN must send `center` (`400` otherwise; `none` = patients without a center). Everyone else gets their own center whatever they send.
 
 ### Patient link (`/api/p/{token}/…`)
 
