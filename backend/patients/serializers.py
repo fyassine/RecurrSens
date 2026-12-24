@@ -255,9 +255,17 @@ class CenterInfoMixin(serializers.Serializer):
 
 
 class CurrentVisitMixin(serializers.Serializer):
-    """The active visit, else the last completed one."""
+    """The active visit, else the last completed one, and what can be released."""
 
     current_visit = serializers.SerializerMethodField()
+    can_release_post_op = serializers.SerializerMethodField()
+    waiting_for_surgery = serializers.SerializerMethodField()
+
+    def get_can_release_post_op(self, obj):
+        return schedule.can_release(obj)
+
+    def get_waiting_for_surgery(self, obj):
+        return schedule.waiting_for_surgery(obj)
 
     def get_current_visit(self, obj):
         sessions = list(obj.sessions.all())
@@ -300,6 +308,8 @@ class PatientListSerializer(
             'audio_count_pre',
             'audio_count_post',
             'current_visit',
+            'can_release_post_op',
+            'waiting_for_surgery',
             'pre_op_date',
             'post_op_date',
             'deleted_at',
@@ -330,6 +340,7 @@ class PatientDetailSerializer(
     audio_files_pre = serializers.SerializerMethodField()
     audio_files_post = serializers.SerializerMethodField()
     sessions = serializers.SerializerMethodField()
+    surgery_date = serializers.SerializerMethodField()
     last_activity = serializers.ReadOnlyField()
     access_code_formatted = serializers.ReadOnlyField()
 
@@ -366,6 +377,9 @@ class PatientDetailSerializer(
             # Sessions & Audio
             'sessions',
             'current_visit',
+            'can_release_post_op',
+            'waiting_for_surgery',
+            'surgery_date',
             'audio_files',
             'audio_files_pre',
             'audio_files_post',
@@ -378,6 +392,10 @@ class PatientDetailSerializer(
         return RecordingSessionSerializer(
             sessions, many=True, context={'labels': schedule.visit_labels(sessions)}
         ).data
+
+    def get_surgery_date(self, obj):
+        day = schedule.surgery_date(obj.sessions.all())
+        return day.isoformat() if day else None
 
     def get_audio_files_pre(self, obj):
         pre_files = obj.audio_files.filter(phase='PRE_OP')
@@ -399,6 +417,7 @@ class PatientPublicSerializer(serializers.ModelSerializer):
     completed_exercise_ids = serializers.SerializerMethodField()
     skipped_exercise_ids = serializers.SerializerMethodField()
     visit = serializers.SerializerMethodField()
+    waiting_for_surgery = serializers.SerializerMethodField()
     feedback_due = serializers.SerializerMethodField()
 
     class Meta:
@@ -409,6 +428,7 @@ class PatientPublicSerializer(serializers.ModelSerializer):
             'completed_exercise_ids',
             'skipped_exercise_ids',
             'visit',
+            'waiting_for_surgery',
             'feedback_due',
             'created_at',
         ]
@@ -439,6 +459,9 @@ class PatientPublicSerializer(serializers.ModelSerializer):
             'window_start': visit.window_start and visit.window_start.isoformat(),
             'window_end': visit.window_end and visit.window_end.isoformat(),
         }
+
+    def get_waiting_for_surgery(self, obj):
+        return schedule.waiting_for_surgery(obj)
 
     def get_feedback_due(self, obj):
         return schedule.feedback_due(obj)

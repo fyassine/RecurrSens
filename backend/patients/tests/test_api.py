@@ -188,6 +188,12 @@ class PatientWorkflowTest(BaseAPITest):
         r = self.client.post(f'/api/patients/{patient.id}/advance/')
         self.assertEqual(r.data['status'], 'PRE_OP_DONE')
 
+        # Nothing is open until staff release post-op
+        r = self.client.post(f'/api/patients/{patient.id}/advance/')
+        self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
+        r = self.client.post(f'/api/patients/{patient.id}/release-post-op/')
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+
         # PRE_OP_DONE → POST_OP_STARTED
         r = self.client.post(f'/api/patients/{patient.id}/advance/')
         self.assertEqual(r.data['status'], 'POST_OP_STARTED')

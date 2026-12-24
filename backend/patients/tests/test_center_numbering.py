@@ -71,7 +71,7 @@ class CreatePatientServiceTest(TestCase):
     def test_start_post_op(self):
         patient = services.create_patient(self.center, start_post_op=True)
         self.assertEqual(patient.status, Patient.Status.POST_OP_STARTED)
-        self.assertEqual(patient.sessions.count(), 1)
+        self.assertEqual(patient.sessions.count(), 3)  # POD 1, 2 and 7
 
     def test_integrity_error_becomes_duplicate_message(self):
         Patient.objects.create(patient_id='X-1')

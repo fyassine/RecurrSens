@@ -36,6 +36,7 @@ const patient = (extra: Partial<PatientPublic> = {}): PatientPublic => ({
   completed_exercise_ids: [],
   skipped_exercise_ids: [],
   visit: visit(),
+  waiting_for_surgery: false,
   feedback_due: false,
   created_at: '2026-01-01T10:00:00Z',
   ...extra,
@@ -94,6 +95,17 @@ describe('PatientWizardPage', () => {
     show();
     expect(
       await screen.findByText('Ihre nächste Aufnahme (POD 1) ist ab Freitag, 25.12.2026 möglich'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('waits for the operation until staff release the next recording', async () => {
+    vi.mocked(getPublicPatient).mockResolvedValue(
+      patient({ visit: null, waiting_for_surgery: true }),
+    );
+    show();
+    expect(
+      await screen.findByText('Ihre nächste Aufnahme folgt nach der Operation'),
     ).toBeInTheDocument();
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });

@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import type { PatientStatus, PredictionStatus, VisitState } from '../types';
+import type { Patient, PatientStatus, PredictionStatus, VisitState } from '../types';
 import { VISIT_STATE } from '../lib/visits';
 import { formatShortDay } from '../lib/days';
 
@@ -52,6 +52,14 @@ const STATUS_CONFIG: Record<PatientStatus, { label: string; tone: Tone }> = {
   POST_OP_STARTED: { label: 'Post-OP unvollständig', tone: 'neutral' },
   POST_OP_DONE: { label: 'Post-OP vollständig', tone: 'success' },
 };
+
+/** What the patient does next, or did last. */
+export function PatientVisitBadge({ patient }: { patient: Patient }) {
+  if (patient.waiting_for_surgery) return <StatusLabel tone="neutral">Wartet auf OP</StatusLabel>;
+  const visit = patient.current_visit;
+  if (!visit) return <StatusBadge status={patient.status} />;
+  return <VisitBadge state={visit.state} label={visit.label} plannedDate={visit.planned_date} />;
+}
 
 export function StatusBadge({ status }: { status: PatientStatus }) {
   const c = STATUS_CONFIG[status] ?? STATUS_CONFIG.NEW;

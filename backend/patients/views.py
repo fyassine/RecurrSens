@@ -301,6 +301,16 @@ class PatientViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+    @action(detail=True, methods=['post'], url_path='release-post-op')
+    def release_post_op(self, request, pk=None):
+        """Release the post-op recordings: today becomes POD 1, POD 2 and POD 7 follow."""
+        patient = self.get_object()
+        try:
+            services.release_post_op(patient, request.user.get_username())
+        except schedule.VisitError as e:
+            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(PatientDetailSerializer(self.get_object()).data)
+
     @action(detail=True, methods=['get'], url_path='completeness')
     def completeness(self, request, pk=None):
         """Check data completeness for a patient."""

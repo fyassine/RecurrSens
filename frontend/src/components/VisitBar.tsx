@@ -110,8 +110,7 @@ export default function VisitBar({
         title={`${session.label} überspringen?`}
         message={
           <>
-            Der Termin wird als übersprungen markiert. Folgt darauf ein weiterer Termin, wird er vom
-            geplanten Datum aus geplant, nicht von heute.
+            Der Termin wird als übersprungen markiert. Die folgenden Termine behalten ihr Datum.
             {skipError && <span role="alert" className="mt-2 block text-[var(--app-danger)]">{skipError}</span>}
           </>
         }

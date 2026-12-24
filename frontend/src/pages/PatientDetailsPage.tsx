@@ -21,6 +21,7 @@ import {
   Upload,
   ArrowLeftRight,
   CalendarPlus,
+  LockOpen,
   X,
 } from 'lucide-react';
 import { DateInput } from '@mantine/dates';
@@ -38,10 +39,11 @@ import {
   AUDIO_ACCEPT_ATTR,
   isAllowedAudioFile,
 } from '../api/client';
-import { StatusBadge, VisitBadge } from '../components/Badges';
+import { PatientVisitBadge } from '../components/Badges';
 import VisitBar from '../components/VisitBar';
 import { ScheduleVisitDialog } from '../components/VisitDialogs';
-import { todayInBerlin } from '../lib/days';
+import ReleasePostOpDialog from '../components/ReleasePostOpDialog';
+import { formatDay, todayInBerlin } from '../lib/days';
 import { isOpenState, isPreOpDone } from '../lib/visits';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { AudioPlayer } from '../components/AudioPlayer';
@@ -154,6 +156,7 @@ function PatientHeader({
   const [pid, setPid] = useState(patient.patient_id);
   const [createdAt, setCreatedAt] = useState(patient.created_at.slice(0, 10));
   const [scheduling, setScheduling] = useState(false);
+  const [releasing, setReleasing] = useState(false);
 
   useEffect(() => {
     setPid(patient.patient_id);
@@ -215,18 +218,15 @@ function PatientHeader({
             ) : (
               <h1 className="id-text m-0 text-[22px] font-semibold leading-tight">{patient.patient_id}</h1>
             )}
-            {patient.current_visit ? (
-              <VisitBadge
-                state={patient.current_visit.state}
-                label={patient.current_visit.label}
-                plannedDate={patient.current_visit.planned_date}
-              />
-            ) : (
-              <StatusBadge status={patient.status} />
-            )}
+            <PatientVisitBadge patient={patient} />
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 pt-1">
+          {!editing && patient.can_release_post_op && (
+            <Button size="xs" leftSection={<LockOpen size={14} />} onClick={() => setReleasing(true)}>
+              Post-OP freischalten
+            </Button>
+          )}
           {!editing && !patient.deleted_at && isPreOpDone(patient.status) && (
             <Button size="xs" variant="default" leftSection={<CalendarPlus size={14} />} onClick={() => setScheduling(true)}>
               Termin planen
@@ -260,6 +260,10 @@ function PatientHeader({
         </div>
       )}
 
+      {releasing && (
+        <ReleasePostOpDialog patient={patient} onClose={() => setReleasing(false)} onDone={onUpdated} />
+      )}
+
       {scheduling && (
         <ScheduleVisitDialog
           patientId={patient.id}
@@ -269,7 +273,7 @@ function PatientHeader({
         />
       )}
 
-      <dl className={`m-0 grid grid-cols-2 gap-x-6 gap-y-2 border-t border-[var(--app-border)] bg-[var(--app-header-bg)] px-4 py-2 ${showCenter ? 'md:grid-cols-4' : 'md:grid-cols-3'}`}>
+      <dl className={`m-0 grid grid-cols-2 gap-x-6 gap-y-2 border-t border-[var(--app-border)] bg-[var(--app-header-bg)] px-4 py-2 ${showCenter ? 'md:grid-cols-5' : 'md:grid-cols-4'}`}>
         {showCenter && (
           <HeaderField label="Zentrum">{patient.center_name ?? patient.center_code ?? '–'}</HeaderField>
         )}
@@ -286,6 +290,9 @@ function PatientHeader({
           ) : (
             formatDate(patient.created_at)
           )}
+        </HeaderField>
+        <HeaderField label="OP (berechnet)">
+          {patient.surgery_date ? formatDay(patient.surgery_date) : '–'}
         </HeaderField>
         <HeaderField label="Gelöscht am">{patient.deleted_at ? formatDateTime(patient.deleted_at) : '–'}</HeaderField>
         <HeaderField label="Letzte Aktivität">{formatDateTime(patient.last_activity)}</HeaderField>

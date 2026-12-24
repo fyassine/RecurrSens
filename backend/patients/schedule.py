@@ -17,6 +17,8 @@ PRE_OP = RecordingSession.Phase.PRE_OP
 POST_OP = RecordingSession.Phase.POST_OP
 
 PODS = (VisitType.POD_1, VisitType.POD_2, VisitType.POD_7)
+# Days after the operation
+POD_DAY = {VisitType.POD_1: 1, VisitType.POD_2: 2, VisitType.POD_7: 7}
 # (days before, days after) the planned day
 WINDOWS = {
     VisitType.POD_1: (0, 1),
@@ -240,52 +242,127 @@ def _dates(planned: date, before: int, after: int) -> dict:
     }
 
 
+def _pods(sessions) -> dict:
+    return {s.visit_type: s for s in sessions if s.visit_type in PODS}
+
+
+def _day(visit) -> date:
+    """The day a POD visit counts from: recorded if it was, else planned."""
+    if visit.completed_at:
+        return timezone.localdate(visit.completed_at)
+    return visit.planned_date or timezone.localdate(visit.created_at)
+
+
+def surgery_date(sessions) -> date | None:
+    """Derived from the first POD visit; nobody enters it."""
+    pods = _pods(sessions)
+    first = next((t for t in PODS if t in pods), None)
+    return _day(pods[first]) - timedelta(days=POD_DAY[first]) if first else None
+
+
+def plan_following(patient, visit) -> None:
+    """
+    Plan the POD visits after *visit*, or move those already planned.
+
+    They count from the first POD visit. One that was started, or whose date staff
+    set, stays where it is. None is planned for, or opens on, the day of the POD
+    visit before it.
+    """
+    if visit.visit_type not in PODS:
+        return
+    pods = _pods(visits_of(patient))
+    surgery = surgery_date(pods.values())
+    start = PODS.index(visit.visit_type)
+    previous = pods[visit.visit_type]
+    for i in range(start + 1, len(PODS)):
+        pod = PODS[i]
+        existing = pods.get(pod)
+        if existing is None and any(t in pods for t in PODS[i + 1 :]):
+            continue
+        if existing is None or (
+            is_open(existing) and not existing.started_at and not existing.date_fixed
+        ):
+            earliest = _day(previous) + timedelta(days=1)
+            dates = _dates(max(surgery + timedelta(days=POD_DAY[pod]), earliest), *WINDOWS[pod])
+            dates['window_start'] = max(dates['window_start'], earliest)
+            if existing is None:
+                existing = pods[pod] = create_visit(patient, POST_OP, pod, **dates)
+            else:
+                for field, value in dates.items():
+                    setattr(existing, field, value)
+                existing.save(update_fields=list(dates))
+        previous = existing
+
+
 def create_post_op_start_visit(patient, visit_type: str) -> RecordingSession:
-    return create_visit(
+    visit = create_visit(
         patient,
         POST_OP,
         visit_type,
         started_at=timezone.now(),
         **_dates(timezone.localdate(), *WINDOWS[VisitType(visit_type)]),
     )
+    plan_following(patient, visit)
+    return visit
 
 
-def schedule_next(patient, visit, done: date | None = None):
+def can_release(patient, sessions=None) -> bool:
     """
-    Plan the visit that follows *visit*; return it, or None.
-
-    *done* is the completion day. Without it the visit was skipped, and the next one
-    is counted from its planned day.
+    Whether staff can release the post-op recordings: pre-op is done and nothing was
+    recorded after the operation yet. Further visits do not count.
     """
-    sessions = visits_of(patient)
-    reference = done or visit.planned_date or timezone.localdate()
-    if visit.phase == PRE_OP:
-        next_type, planned = VisitType.POD_1, reference + timedelta(days=1)
-    elif visit.visit_type == VisitType.POD_1:
-        next_type, planned = VisitType.POD_2, reference + timedelta(days=1)
-    elif visit.visit_type == VisitType.POD_2:
-        first = next((s for s in sessions if s.visit_type == VisitType.POD_1), None)
-        base = None
-        if first:
-            base = (
-                timezone.localdate(first.completed_at) if first.completed_at else first.planned_date
-            )
-        next_type = VisitType.POD_7
-        planned = (base or reference - timedelta(days=1)) + timedelta(days=6)
-    else:
-        return None
+    if patient.deleted_at or patient.status in BEFORE_PRE_OP_DONE:
+        return False
+    if sessions is None:
+        sessions = patient.sessions.all()
+    further = set()
+    for s in sessions:
+        if s.visit_type == VisitType.FURTHER:
+            further.add(s.pk)
+        elif s.phase == POST_OP and (s.visit_type in PODS or s.completed_at):
+            return False
+    return not any(
+        row.phase == POST_OP and row.session_id not in further
+        for row in (*patient.audio_files.all(), *patient.exercise_skips.all())
+    )
 
-    if any(s.visit_type in PODS[PODS.index(next_type) :] for s in sessions):
-        return None
 
-    before, after = WINDOWS[next_type]
-    if done:
-        # Never opens on the day the previous visit was completed.
-        planned = max(planned, done + timedelta(days=1))
-    dates = _dates(planned, before, after)
-    if done:
-        dates['window_start'] = max(dates['window_start'], done + timedelta(days=1))
-    return create_visit(patient, POST_OP, next_type, **dates)
+def waiting_for_surgery(patient, sessions=None) -> bool:
+    """Pre-op is done, post-op is not released and nothing else is open."""
+    if sessions is None:
+        sessions = list(patient.sessions.all())
+    return (
+        patient.status == Patient.Status.PRE_OP_DONE
+        and can_release(patient, sessions)
+        and active_visit(patient, sessions) is None
+    )
+
+
+def release_post_op(patient) -> RecordingSession:
+    """Staff release the post-op recordings: today is POD 1, the others count from it."""
+    if patient.status in BEFORE_PRE_OP_DONE:
+        raise VisitError('Die Prä-OP-Aufnahme ist noch nicht abgeschlossen.', 'invalid')
+    if not can_release(patient, visits_of(patient)):
+        raise VisitError(
+            'Die Post-OP-Aufnahmen sind bereits freigeschaltet oder begonnen.', 'invalid'
+        )
+    # Empty visits from before the schedule would otherwise stay the active one.
+    RecordingSession.objects.filter(
+        patient=patient,
+        phase=POST_OP,
+        visit_type=VisitType.LEGACY,
+        completed_at=None,
+        skipped_at=None,
+    ).update(skipped_at=timezone.now())
+    visit = create_visit(
+        patient,
+        POST_OP,
+        VisitType.POD_1,
+        **_dates(timezone.localdate(), *WINDOWS[VisitType.POD_1]),
+    )
+    plan_following(patient, visit)
+    sync_status(patient)
+    return visit
 
 
 def _check_planned_date(planned: date) -> None:
@@ -314,7 +391,11 @@ def add_visit(patient, visit_type: str, planned=None, days_before=None, days_aft
     before, after = WINDOWS[visit_type]
     before = before if days_before is None else days_before
     after = after if days_after is None else days_after
-    return create_visit(patient, POST_OP, visit_type, **_dates(planned, before, after))
+    visit = create_visit(
+        patient, POST_OP, visit_type, date_fixed=True, **_dates(planned, before, after)
+    )
+    plan_following(patient, visit)
+    return visit
 
 
 def move_visit(patient, visit, planned: date, days_before=None, days_after=None) -> None:
@@ -330,11 +411,13 @@ def move_visit(patient, visit, planned: date, days_before=None, days_after=None)
     after = after if days_after is None else days_after
     for field, value in _dates(planned, before, after).items():
         setattr(visit, field, value)
+    visit.date_fixed = True
     if patient_state(visit) == 'TOO_EARLY':
         visit.started_at = None
     visit.save(
-        update_fields=['planned_date', 'window_start', 'window_end', 'started_at']
+        update_fields=['planned_date', 'window_start', 'window_end', 'started_at', 'date_fixed']
     )
+    plan_following(patient, visit)
     sync_status(patient)
 
 
@@ -343,7 +426,7 @@ def skip_visit(patient, visit) -> None:
         raise VisitError('Nur offene Post-OP-Termine können übersprungen werden.', 'invalid')
     visit.skipped_at = timezone.now()
     visit.save(update_fields=['skipped_at'])
-    schedule_next(patient, visit)
+    plan_following(patient, visit)
     sync_status(patient)
 
 
